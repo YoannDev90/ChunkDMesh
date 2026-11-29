@@ -14,10 +14,11 @@ import uvicorn
 from constants import HEARTBEAT_TIMEOUT_SECONDS, MAX_TASK_RETRIES
 from db import Batch, Client, get_db_session
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from routes import admin, assets, auth, client, map, tasks, tiles
-from sqlalchemy import case, func, select, update
+from sqlalchemy import case, func, select, text, update
 from state import server_state
+from storage_manager import REGIONS_DIR, ChunkStorage
 
 logger = logging.getLogger(__name__)
 
@@ -165,8 +166,72 @@ async def root(request: Request):
 
 @app.get("/health")
 async def health(request: Request):
-    """Health check endpoint."""
-    return JSONResponse({"status": "ok"})
+    """Check database and region storage availability."""
+    database = "ok"
+    try:
+        async with get_db_session() as session:
+            await session.execute(text("SELECT 1"))
+    except Exception:
+        logger.exception("Health check database failure")
+        database = "error"
+
+    storage = "ok"
+    try:
+        REGIONS_DIR.mkdir(parents=True, exist_ok=True)
+        probe = REGIONS_DIR / ".health"
+        probe.touch()
+        probe.unlink(missing_ok=True)
+    except OSError:
+        logger.exception("Health check storage failure")
+        storage = "error"
+
+    healthy = database == "ok" and storage == "ok"
+    return JSONResponse(
+        {
+            "status": "ok" if healthy else "degraded",
+            "database": database,
+            "storage": storage,
+            "paused": server_state.snapshot().paused,
+        },
+        status_code=200 if healthy else 503,
+    )
+
+
+@app.get("/metrics", response_class=PlainTextResponse)
+async def metrics(request: Request):
+    """Expose minimal Prometheus-style metrics without extra dependencies."""
+    async with get_db_session() as session:
+        rows = (await session.execute(select(Batch.status, func.count(Batch.id)).group_by(Batch.status))).all()
+        clients = (await session.execute(select(func.count(Client.id)))).scalar() or 0
+
+    stats = server_state.snapshot()
+    lines = [
+        "# HELP chunkdmesh_up Whether the orchestrator is running.",
+        "# TYPE chunkdmesh_up gauge",
+        "chunkdmesh_up 1",
+        "# HELP chunkdmesh_paused Whether new batch assignments are paused.",
+        "# TYPE chunkdmesh_paused gauge",
+        f"chunkdmesh_paused {int(stats.paused)}",
+        "# HELP chunkdmesh_clients Registered clients.",
+        "# TYPE chunkdmesh_clients gauge",
+        f"chunkdmesh_clients {clients}",
+        "# HELP chunkdmesh_batches Batch count by status.",
+        "# TYPE chunkdmesh_batches gauge",
+    ]
+    counts = {status: count for status, count in rows}
+    for status in ("pending", "assigned", "working", "completed", "validated", "hash_error", "failed"):
+        lines.append(f'chunkdmesh_batches{{status="{status}"}} {counts.get(status, 0)}')
+    lines.extend(
+        [
+            "# HELP chunkdmesh_storage_mb Region storage size in MB.",
+            "# TYPE chunkdmesh_storage_mb gauge",
+            f"chunkdmesh_storage_mb {ChunkStorage().total_size_mb()}",
+            "# HELP chunkdmesh_uptime_seconds Server uptime in seconds.",
+            "# TYPE chunkdmesh_uptime_seconds counter",
+            f"chunkdmesh_uptime_seconds {_time.time() - stats.start_time:.1f}",
+        ]
+    )
+    return PlainTextResponse("\n".join(lines) + "\n")
 
 
 @app.get("/favicon.ico", include_in_schema=False)

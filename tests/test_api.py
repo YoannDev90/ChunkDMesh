@@ -35,7 +35,22 @@ class TestHealthEndpoint:
     def test_health(self, client):
         resp = client.get("/health")
         assert resp.status_code == 200
-        assert resp.json()["status"] == "ok"
+        body = resp.json()
+        assert body["status"] == "ok"
+        assert body["database"] == "ok"
+        assert body["storage"] == "ok"
+
+    def test_metrics(self, client):
+        import asyncio
+
+        from db import init_db
+
+        asyncio.run(init_db())
+        resp = client.get("/metrics")
+        assert resp.status_code == 200
+        assert "chunkdmesh_up 1" in resp.text
+        assert "chunkdmesh_batches{status=" in resp.text
+        assert "chunkdmesh_storage_mb" in resp.text
 
 
 class TestRootEndpoint:
