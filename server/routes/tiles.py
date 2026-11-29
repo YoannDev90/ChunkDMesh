@@ -79,14 +79,14 @@ def _ensure_palettes() -> bool:
 @router.put("/upload")
 async def upload_tile(request: Request, token_data: dict = Depends(verify_token)):
     """Receive a pre-rendered PNG tile from a client."""
-    chunk_x = request.headers.get("X-Chunk-X")
-    chunk_z = request.headers.get("X-Chunk-Z")
-    if chunk_x is None or chunk_z is None:
+    chunk_x_header = request.headers.get("X-Chunk-X")
+    chunk_z_header = request.headers.get("X-Chunk-Z")
+    if chunk_x_header is None or chunk_z_header is None:
         raise HTTPException(status_code=400, detail="Missing X-Chunk-X or X-Chunk-Z header")
 
     try:
-        chunk_x = int(chunk_x)
-        chunk_z = int(chunk_z)
+        chunk_x = int(chunk_x_header)
+        chunk_z = int(chunk_z_header)
     except ValueError as err:
         raise HTTPException(status_code=400, detail="Invalid chunk coords") from err
 

@@ -103,10 +103,11 @@ async def require_admin(authorization: str | None = Header(None)):
 async def login(login_request: LoginRequest, request: Request):
     """Register client and return JWT token."""
     sk_key = get_secret_key()
+    client_host = request.client.host if request.client else ""
     async with get_db_session() as session:
         client = Client(
             token=None,
-            ip=request.client.host,
+            ip=client_host,
             power_score=login_request.power_score,
         )
         session.add(client)
@@ -115,7 +116,7 @@ async def login(login_request: LoginRequest, request: Request):
         now = datetime.datetime.now(datetime.timezone.utc)
         payload = {
             "client_id": client.id,
-            "client_ip": request.client.host,
+            "client_ip": client_host,
             "timestamp": int(now.timestamp()),
             "power_score": login_request.power_score,
             "exp": now + datetime.timedelta(hours=JWT_EXPIRY_HOURS),
