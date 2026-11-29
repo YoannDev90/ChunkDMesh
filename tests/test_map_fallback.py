@@ -61,6 +61,10 @@ def _install(monkeypatch, tmp_path):
 
     cache = FakeCache()
     tiler = FakeTiler()
+    regions = tmp_path / "regions"
+    regions.mkdir()
+    (regions / "r.1.2.mca").write_bytes(b"region")
+    (regions / "r.0.0.mca").write_bytes(b"region")
     monkeypatch.setattr(
         map_routes,
         "_map_generator",

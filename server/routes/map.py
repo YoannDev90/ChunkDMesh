@@ -491,8 +491,9 @@ async def map_tile(zoom: int, x: int, y: int):
     # Zoom 5: serve directly from cache, rendering from the region file on miss
     if zoom == 5:
         png = mg["cache"].get_tile_png(x, y)
-        if png is None and mg.get("tiler"):
-            rendered, terrain = await to_thread.run_sync(mg["tiler"].render_chunk, str(_region_path(mg, x, y)), x, y)
+        region_path = _region_path(mg, x, y)
+        if png is None and mg.get("tiler") and region_path.exists():
+            rendered, terrain = await to_thread.run_sync(mg["tiler"].render_chunk, str(region_path), x, y)
             if rendered:
                 mg["cache"].set_tile_png(x, y, rendered)
                 if terrain:
