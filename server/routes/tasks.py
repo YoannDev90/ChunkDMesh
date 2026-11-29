@@ -379,7 +379,7 @@ async def upload_chunks(batch_id: int, request: Request, token_data: dict = Depe
     storage = ChunkStorage()
     _enforce_storage_quota(storage)
     encoding = request.headers.get("X-Content-Encoding", "").lower()
-    if encoding == "identity":
+    if encoding in ("identity", "raw"):
         sha256_hash, raw_size, compressed_size = await _stream_to_storage(request, storage, filename)
     elif encoding == "zlib":
         chunk_data = await request.body()

@@ -126,3 +126,11 @@ def test_zlib_chunk_format_compresses_and_hashes_raw_bytes(tmp_path):
         uploader.close()
 
     assert result["client_hash"] == expected_hash
+
+
+def test_invalid_chunk_format_falls_back_to_sha256():
+    uploader = RegionUploader("http://server", "token", chunk_format=None)
+    try:
+        assert uploader.chunk_format == "sha256"
+    finally:
+        uploader.close()

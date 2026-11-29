@@ -25,7 +25,8 @@ class RegionUploader:
         self.server_url = server_url.rstrip("/")
         self.token = token
         self.headers = {"Authorization": f"Bearer {token}"}
-        self.chunk_format = chunk_format.lower() if chunk_format.lower() in _SUPPORTED_CHUNK_FORMATS else "sha256"
+        normalized = str(chunk_format or "sha256").lower()
+        self.chunk_format = normalized if normalized in _SUPPORTED_CHUNK_FORMATS else "sha256"
         self._client = httpx.Client(follow_redirects=True, timeout=120)
 
     def close(self) -> None:

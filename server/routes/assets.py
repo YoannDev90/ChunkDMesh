@@ -7,6 +7,7 @@ import os
 from collections.abc import Generator
 from pathlib import Path
 
+from anyio import to_thread
 from config import Config
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -59,7 +60,7 @@ async def get_mods_torrent(request: Request, token_data: dict = Depends(verify_t
     if not zip_path.exists():
         raise HTTPException(status_code=404, detail="Mods not found")
     try:
-        torrent_path = create_torrent(zip_path)
+        torrent_path = await to_thread.run_sync(create_torrent, zip_path)
     except OSError as err:
         raise HTTPException(status_code=500, detail=f"Could not create torrent: {err}") from err
     return FileResponse(

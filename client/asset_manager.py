@@ -121,14 +121,11 @@ class AssetManager:
                 print(f"P2P mods download failed ({err}); falling back to HTTP")
                 zip_path.unlink(missing_ok=True)
 
+        seed_after_download = False
         if not zip_path.exists():
             self._download_mods_http(zip_path)
             print(f"Downloaded to {zip_path}")
-            if self.use_p2p:
-                try:
-                    self._start_seeding()
-                except Exception as err:
-                    print(f"Could not start P2P seeding ({err})")
+            seed_after_download = self.use_p2p
 
         if expected_hash:
             if not self._verify_hash(zip_path, expected_hash):
@@ -136,6 +133,12 @@ class AssetManager:
                 self.close()
                 raise ValueError("Hash mismatch for mods.zip")
             print("Hash verified")
+
+        if seed_after_download:
+            try:
+                self._start_seeding()
+            except Exception as err:
+                print(f"Could not start P2P seeding ({err})")
 
         return zip_path
 
@@ -171,6 +174,7 @@ class AssetManager:
         except Exception:
             seeder.shutdown()
             raise
+        self.close()
         self._seeder = seeder
         return downloaded
 
@@ -187,6 +191,7 @@ class AssetManager:
         except Exception:
             seeder.shutdown()
             raise
+        self.close()
         self._seeder = seeder
 
     def download_config(self) -> dict:
