@@ -72,6 +72,27 @@ def test_dirty_marker_blocks_persisted_overview(tmp_path):
     assert map_routes._load_overview_cache(tmp_path) is None
 
 
+def test_overview_downscales_into_target_canvas(tmp_path):
+    from routes import map as map_routes
+
+    cache_dir = tmp_path
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    for tx in range(4):
+        for tz in range(4):
+            Image.new("RGB", (256, 256), (tx * 40, tz * 40, 0)).save(cache_dir / f"z5_x{tx}_z{tz}.png")
+
+    result = map_routes._build_overview_image(cache_dir)
+
+    assert result is not None
+    data, full_w, full_h, min_cx, max_cx, min_cz, max_cz = result
+    assert (full_w, full_h) == (1024, 1024)
+    assert (min_cx, max_cx, min_cz, max_cz) == (0, 3, 0, 3)
+    image = Image.open(io.BytesIO(data))
+    assert image.size == (512, 512)
+    assert image.getpixel((0, 0)) == (0, 0, 0)
+    assert image.getpixel((511, 511)) != (34, 34, 34)
+
+
 def test_extract_tile_is_cached(tmp_path, monkeypatch):
     from routes import map as map_routes
 

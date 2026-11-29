@@ -119,27 +119,43 @@ def _build_overview_image(cache_dir: Path) -> tuple[bytes, int, int, int, int, i
 
     full_w = cols * tile_w
     full_h = rows * tile_h
-    assembled = Image.new("RGB", (full_w, full_h), (34, 34, 34))
+
+    # Scale directly into the target canvas instead of assembling a full-size
+    # image first; large worlds would otherwise allocate gigabytes before the
+    # final resize.
+    max_dim = 512
+    scale = min(1.0, max_dim / full_w, max_dim / full_h)
+    out_w = max(1, int(full_w * scale))
+    out_h = max(1, int(full_h * scale))
+    assembled = Image.new("RGB", (out_w, out_h), (34, 34, 34))
 
     for tx, tz, path in tiles:
         try:
-            tile_img = Image.open(path)
             px = (tx - min_cx) * tile_w
             pz = (tz - min_cz) * tile_h
-            assembled.paste(tile_img, (px, pz))
-            tile_img.close()
+            x0 = min(out_w, round(px * scale))
+            z0 = min(out_h, round(pz * scale))
+            x1 = min(out_w, round((px + tile_w) * scale))
+            z1 = min(out_h, round((pz + tile_h) * scale))
+            if x1 <= x0 or z1 <= z0:
+                continue
+
+            tile_img: Image.Image = Image.open(path)
+            try:
+                target = (x1 - x0, z1 - z0)
+                if tile_img.size != target:
+                    resized = tile_img.resize(target, Image.Resampling.LANCZOS)
+                    tile_img.close()
+                    tile_img = resized
+                assembled.paste(tile_img, (x0, z0))
+            finally:
+                tile_img.close()
         except Exception as e:
             logger.warning("Failed to read tile %s: %s", path, e)
 
-    max_dim = 512
-    if full_w > max_dim or full_h > max_dim:
-        scale = min(max_dim / full_w, max_dim / full_h)
-        new_w = max(1, int(full_w * scale))
-        new_h = max(1, int(full_h * scale))
-        assembled = assembled.resize((new_w, new_h), Image.Resampling.LANCZOS)
-
     buf = io.BytesIO()
-    assembled.save(buf, format="PNG", optimize=True)
+    assembled.save(buf, format="PNG", compress_level=6)
+    assembled.close()
     return (buf.getvalue(), full_w, full_h, min_cx, max_cx, min_cz, max_cz)
 
 
