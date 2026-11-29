@@ -328,8 +328,10 @@ def _extract_tile_from_overview(
     region = region.resize((256, 256), Image.Resampling.LANCZOS)
 
     buf = io.BytesIO()
-    region.save(buf, format="PNG", optimize=True)
-    region.close()
+    try:
+        region.save(buf, format="PNG", compress_level=6)
+    finally:
+        region.close()
     data = buf.getvalue()
     _cache_overview_tile(cache_key, data)
     return data
