@@ -118,3 +118,28 @@ async def test_client_cannot_hold_two_active_batches(monkeypatch):
 
     with pytest.raises(ValueError, match="No available tasks"):
         await tasker.attribute_tasks_to_client(client_id)
+
+
+async def test_retry_count_carries_and_failed_region_is_not_reclaimed(monkeypatch):
+    monkeypatch.setattr(tasker, "Config", lambda *a, **k: FakeConfig())
+    await _create_tasks([(0, 0)])
+    (client_id,) = await _create_clients(1)
+
+    first_batch, _ = await tasker.attribute_tasks_to_client(client_id)
+    async with get_db_session() as session:
+        batch = await session.get(Batch, first_batch)
+        batch.status = "pending"
+        batch.assigned_to = None
+        batch.retry_count = 2
+        await session.commit()
+
+    second_batch, _ = await tasker.attribute_tasks_to_client(client_id)
+    async with get_db_session() as session:
+        batch = await session.get(Batch, second_batch)
+        assert batch.retry_count == 2
+        batch.status = "failed"
+        batch.assigned_to = None
+        await session.commit()
+
+    with pytest.raises(ValueError, match="No available tasks"):
+        await tasker.attribute_tasks_to_client(client_id)

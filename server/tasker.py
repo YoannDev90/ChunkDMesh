@@ -110,6 +110,27 @@ async def _claim_task(client_id: int, config, max_assign: int):
             )
             .scalar_subquery()
         )
+        failed_subq = (
+            select(func.count(Batch.id))
+            .where(
+                Batch.world_id == world.id,
+                Batch.region_x == Task.region_x,
+                Batch.region_z == Task.region_z,
+                Batch.status == "failed",
+            )
+            .correlate(Task)
+            .scalar_subquery()
+        )
+        retry_count_subq = (
+            select(func.coalesce(func.max(Batch.retry_count), 0))
+            .where(
+                Batch.world_id == world.id,
+                Batch.region_x == Task.region_x,
+                Batch.region_z == Task.region_z,
+            )
+            .correlate(Task)
+            .scalar_subquery()
+        )
 
         candidate = (
             select(
@@ -119,15 +140,20 @@ async def _claim_task(client_id: int, config, max_assign: int):
                 Task.region_z.label("region_z"),
                 count_subq.label("assignment_slot"),
                 literal("assigned").label("status"),
+                retry_count_subq.label("retry_count"),
             )
-            .where(count_subq < max_assign, client_active_subq < MAX_ACTIVE_BATCHES_PER_CLIENT)
+            .where(
+                count_subq < max_assign,
+                client_active_subq < MAX_ACTIVE_BATCHES_PER_CLIENT,
+                failed_subq == 0,
+            )
             .order_by(Task.id)
             .limit(1)
         )
         result = await session.execute(
             insert(Batch)
             .from_select(
-                ["assigned_to", "world_id", "region_x", "region_z", "assignment_slot", "status"],
+                ["assigned_to", "world_id", "region_x", "region_z", "assignment_slot", "status", "retry_count"],
                 candidate,
             )
             .returning(Batch.id, Batch.region_x, Batch.region_z)
