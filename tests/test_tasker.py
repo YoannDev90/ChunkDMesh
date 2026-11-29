@@ -1,0 +1,79 @@
+"""Tests for atomic task assignment."""
+
+import asyncio
+
+import pytest
+import tasker
+from db import Batch, Client, Task, Validation, World, get_db_session, init_db
+from sqlalchemy import delete, select
+
+
+class FakeConfig:
+    world_name = "test-world"
+    seed = 1
+    minecraft_version = "1.20.4"
+    minecraft_loader = "fabric"
+    verification = False
+
+    async def validate(self):
+        return None
+
+
+@pytest.fixture(autouse=True)
+async def clean_db():
+    await init_db()
+    async with get_db_session() as session:
+        await session.execute(delete(Validation))
+        await session.execute(delete(Batch))
+        await session.execute(delete(Task))
+        await session.execute(delete(World))
+        await session.execute(delete(Client))
+        await session.commit()
+    yield
+
+
+async def _create_clients(count: int) -> list[int]:
+    async with get_db_session() as session:
+        clients = [Client(token=f"client-{i}") for i in range(count)]
+        session.add_all(clients)
+        await session.commit()
+        return [c.id for c in clients]
+
+
+async def _create_tasks(coords: list[tuple[int, int]]) -> None:
+    async with get_db_session() as session:
+        session.add_all([Task(region_x=x, region_z=z) for x, z in coords])
+        await session.commit()
+
+
+async def test_concurrent_claims_are_distinct(monkeypatch):
+    monkeypatch.setattr(tasker, "Config", lambda *a, **k: FakeConfig())
+    await _create_tasks([(0, 0), (1, 0)])
+    clients = await _create_clients(2)
+
+    results = await asyncio.gather(*[tasker.attribute_tasks_to_client(c) for c in clients])
+
+    regions = [tuple(result[1][0]) for result in results]
+    assert len(set(regions)) == 2
+
+    async with get_db_session() as session:
+        batches = (await session.execute(select(Batch))).scalars().all()
+    assert len(batches) == 2
+    assert len({(b.region_x, b.region_z) for b in batches}) == 2
+
+
+async def test_verification_slots_share_the_region(monkeypatch):
+    class VerificationConfig(FakeConfig):
+        verification = True
+
+    monkeypatch.setattr(tasker, "Config", lambda *a, **k: VerificationConfig())
+    await _create_tasks([(0, 0)])
+    clients = await _create_clients(2)
+
+    results = await asyncio.gather(*[tasker.attribute_tasks_to_client(c) for c in clients])
+
+    assert [tuple(result[1][0]) for result in results] == [(0, 0), (0, 0)]
+
+    async with get_db_session() as session:
+        batches = (await session.execute(select(Batch))).scalars().all()
+    assert {b.assignment_slot for b in batches} == {0, 1}

@@ -9,12 +9,17 @@ database. By default this uses SQLite (aiosqlite) and the local
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import logging
 from datetime import datetime
 from pathlib import Path
 
-from sqlalchemy import BIGINT, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
+from sqlalchemy import BIGINT, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func, text
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+logger = logging.getLogger(__name__)
 
 _DB_DIR = Path(__file__).resolve().parent.parent / "data"
 _DB_DIR.mkdir(parents=True, exist_ok=True)
@@ -54,6 +59,8 @@ class World(Base):
     loader_type: Mapped[str | None] = mapped_column(String(50))
     status: Mapped[str] = mapped_column(String(50), default="pending")
 
+    __table_args__ = (UniqueConstraint("name", name="uq_worlds_name"),)
+
     batches: Mapped[list[Batch]] = relationship("Batch", back_populates="world")
 
 
@@ -68,9 +75,22 @@ class Batch(Base):
     region_z: Mapped[int] = mapped_column(Integer, nullable=False)
     status: Mapped[str] = mapped_column(String(50), default="pending")
     assigned_to: Mapped[int | None] = mapped_column(ForeignKey("clients.id"))
+    assignment_slot: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     retry_count: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        Index(
+            "uq_batches_region_slot_active",
+            "world_id",
+            "region_x",
+            "region_z",
+            "assignment_slot",
+            unique=True,
+            sqlite_where=text("status IN ('assigned', 'working', 'completed', 'validated')"),
+        ),
+    )
 
     world: Mapped[World] = relationship("World", back_populates="batches")
     client: Mapped[Client | None] = relationship("Client", back_populates="batches")
@@ -106,7 +126,7 @@ class Validation(Base):
 
 # Async engine & session factory
 engine = create_async_engine(DATABASE_URL, echo=False, future=True, connect_args={"timeout": 30})
-AsyncSessionLocal = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+AsyncSessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
 
 async def init_db() -> None:
@@ -121,11 +141,31 @@ async def init_db() -> None:
 
         await conn.run_sync(Base.metadata.create_all)
 
+        # Lightweight migration for databases created before assignment_slot.
+        with contextlib.suppress(OperationalError):
+            await conn.exec_driver_sql("ALTER TABLE batches ADD COLUMN assignment_slot INTEGER NOT NULL DEFAULT 0")
+
         # Indexes for frequent queries
         await conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS idx_batches_region ON batches(region_x, region_z)")
         await conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS idx_batches_status ON batches(status)")
         await conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS idx_batches_assigned ON batches(assigned_to)")
         await conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS idx_clients_token ON clients(token)")
+
+        # One active batch per (world, region, verification slot). Pending and
+        # hash_error rows are excluded so a region can be retried.
+        try:
+            await conn.exec_driver_sql(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_batches_region_slot_active "
+                "ON batches(world_id, region_x, region_z, assignment_slot) "
+                "WHERE status IN ('assigned', 'working', 'completed', 'validated')"
+            )
+        except OperationalError:
+            logger.exception("Could not create unique batch index; clean duplicate active batches")
+
+        try:
+            await conn.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS uq_worlds_name ON worlds(name)")
+        except OperationalError:
+            logger.exception("Could not create unique world-name index; clean duplicate world names")
 
 
 def get_db_session() -> AsyncSession:
