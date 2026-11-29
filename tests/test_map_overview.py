@@ -107,3 +107,38 @@ def test_extract_tile_is_cached(tmp_path, monkeypatch):
 
     assert first == second
     assert (0, 0, 0) in map_routes._overview_tile_cache
+
+
+def test_low_zoom_tile_is_persisted_and_reused(tmp_path, monkeypatch):
+    from routes import map as map_routes
+
+    _make_z5_tiles(tmp_path)
+    first = map_routes._extract_tile_from_overview(0, 0, 0, tmp_path)
+    assert first is not None
+
+    tile_path = tmp_path / "_overview_tiles" / "z0_x0_z0.png"
+    assert tile_path.exists()
+    assert tile_path.read_bytes() == first
+
+    map_routes._overview_tile_cache.clear()
+    monkeypatch.setattr(
+        map_routes,
+        "_get_or_build_overview",
+        lambda cache_dir: (_ for _ in ()).throw(AssertionError("overview should not be rebuilt")),
+    )
+    assert map_routes._extract_tile_from_overview(0, 0, 0, tmp_path) == first
+
+
+def test_overview_rebuild_clears_derived_tiles(tmp_path, monkeypatch):
+    from routes import map as map_routes
+
+    _make_z5_tiles(tmp_path)
+    assert map_routes._extract_tile_from_overview(0, 0, 0, tmp_path) is not None
+    tile_path = tmp_path / "_overview_tiles" / "z0_x0_z0.png"
+    assert tile_path.exists()
+
+    map_routes.invalidate_overview(tmp_path)
+    monkeypatch.setattr(map_routes, "_overview_dirty_at", time.monotonic() - 100)
+    assert map_routes._get_or_build_overview(tmp_path) is not None
+
+    assert not tile_path.exists()

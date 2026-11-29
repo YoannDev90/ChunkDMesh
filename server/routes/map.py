@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import logging
+import shutil
 import threading
 import time
 from collections import OrderedDict
@@ -34,6 +35,7 @@ _overview_dirty = False
 _overview_dirty_at = 0.0
 _OVERVIEW_DEBOUNCE_SECONDS = 30.0
 _OVERVIEW_TILE_CACHE_MAX = 2048
+_OVERVIEW_TILES_DIR = "_overview_tiles"
 
 _overview_lock = threading.Lock()
 _OVERVIEW_DIRTY_FILE = "_overview.dirty"
@@ -187,6 +189,41 @@ def _cache_overview_tile(key: tuple[int, int, int], data: bytes) -> None:
         _overview_tile_cache.popitem(last=False)
 
 
+def _overview_tiles_dir(cache_dir: Path) -> Path:
+    return cache_dir / _OVERVIEW_TILES_DIR
+
+
+def _overview_tile_path(cache_dir: Path, key: tuple[int, int, int]) -> Path:
+    zoom, tx, tz = key
+    return _overview_tiles_dir(cache_dir) / f"z{zoom}_x{tx}_z{tz}.png"
+
+
+def _read_overview_tile(cache_dir: Path, key: tuple[int, int, int]) -> bytes | None:
+    path = _overview_tile_path(cache_dir, key)
+    if not path.exists():
+        return None
+    try:
+        return path.read_bytes()
+    except OSError as exc:
+        logger.warning("Failed to read overview tile %s: %s", path, exc)
+        return None
+
+
+def _write_overview_tile(cache_dir: Path, key: tuple[int, int, int], data: bytes) -> None:
+    path = _overview_tile_path(cache_dir, key)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_bytes(data)
+        tmp.replace(path)
+    except OSError as exc:
+        logger.warning("Failed to write overview tile %s: %s", path, exc)
+
+
+def _clear_overview_tiles(cache_dir: Path) -> None:
+    shutil.rmtree(_overview_tiles_dir(cache_dir), ignore_errors=True)
+
+
 def _load_overview_cache(cache_dir: Path) -> tuple[bytes, int, int, int, int, int, int] | None:
     """Load a persisted overview image and its metadata."""
     if (cache_dir / _OVERVIEW_DIRTY_FILE).exists():
@@ -259,6 +296,7 @@ def _get_or_build_overview(cache_dir: Path, force: bool = False) -> tuple[bytes,
         _overview_dirty = False
         _reset_overview_image()
         _overview_tile_cache.clear()
+        _clear_overview_tiles(cache_dir)
         try:
             _write_overview_cache(result, cache_dir)
         except Exception as e:
@@ -278,6 +316,11 @@ def _extract_tile_from_overview(
     if cached is not None:
         _overview_tile_cache.move_to_end(cache_key)
         return cached
+
+    persisted = _read_overview_tile(cache_dir, cache_key)
+    if persisted is not None:
+        _cache_overview_tile(cache_key, persisted)
+        return persisted
 
     ov = _get_or_build_overview(cache_dir)
     if ov is None:
@@ -333,6 +376,7 @@ def _extract_tile_from_overview(
     finally:
         region.close()
     data = buf.getvalue()
+    _write_overview_tile(cache_dir, cache_key, data)
     _cache_overview_tile(cache_key, data)
     return data
 
