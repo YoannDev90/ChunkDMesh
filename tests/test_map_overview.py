@@ -18,6 +18,8 @@ def reset_overview_state():
     map_routes._reset_overview_image()
     yield
     map_routes._overview_cache = None
+    map_routes._overview_dirty = False
+    map_routes._overview_dirty_at = 0.0
     map_routes._overview_tile_cache.clear()
     map_routes._reset_overview_image()
 
@@ -36,8 +38,9 @@ def test_overview_is_reused_during_debounce(tmp_path, monkeypatch):
     assert first is not None
     assert (tmp_path / "_overview.png").exists()
 
-    map_routes.invalidate_overview()
+    map_routes.invalidate_overview(tmp_path)
     assert (tmp_path / "_overview.png").exists()
+    assert (tmp_path / "_overview.dirty").exists()
 
     calls = []
 
@@ -54,6 +57,19 @@ def test_overview_is_reused_during_debounce(tmp_path, monkeypatch):
     third = map_routes._get_or_build_overview(tmp_path)
     assert third == (b"new", 512, 256, 0, 1, 0, 0)
     assert len(calls) == 1
+    assert not (tmp_path / "_overview.dirty").exists()
+
+
+def test_dirty_marker_blocks_persisted_overview(tmp_path):
+    from routes import map as map_routes
+
+    _make_z5_tiles(tmp_path)
+    assert map_routes._get_or_build_overview(tmp_path) is not None
+    assert map_routes._load_overview_cache(tmp_path) is not None
+
+    map_routes.invalidate_overview(tmp_path)
+
+    assert map_routes._load_overview_cache(tmp_path) is None
 
 
 def test_extract_tile_is_cached(tmp_path, monkeypatch):

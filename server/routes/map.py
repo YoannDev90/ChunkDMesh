@@ -36,6 +36,7 @@ _OVERVIEW_DEBOUNCE_SECONDS = 30.0
 _OVERVIEW_TILE_CACHE_MAX = 2048
 
 _overview_lock = threading.Lock()
+_OVERVIEW_DIRTY_FILE = "_overview.dirty"
 
 _regions_cache: dict[tuple[object, ...], tuple[float, dict]] = {}
 _REGIONS_CACHE_TTL = 5.0
@@ -172,6 +173,8 @@ def _cache_overview_tile(key: tuple[int, int, int], data: bytes) -> None:
 
 def _load_overview_cache(cache_dir: Path) -> tuple[bytes, int, int, int, int, int, int] | None:
     """Load a persisted overview image and its metadata."""
+    if (cache_dir / _OVERVIEW_DIRTY_FILE).exists():
+        return None
     overview_path = cache_dir / "_overview.png"
     meta_path = cache_dir / "_overview_meta.txt"
     if not overview_path.exists() or not meta_path.exists():
@@ -197,6 +200,7 @@ def _write_overview_cache(result: tuple[bytes, int, int, int, int, int, int], ca
     meta_tmp = meta_path.with_name(meta_path.name + ".tmp")
     meta_tmp.write_text(f"{fw},{fh},{mnx},{mxx},{mnz},{mxz}")
     meta_tmp.replace(meta_path)
+    (cache_dir / _OVERVIEW_DIRTY_FILE).unlink(missing_ok=True)
 
 
 def _get_or_build_overview(cache_dir: Path, force: bool = False) -> tuple[bytes, int, int, int, int, int, int] | None:
@@ -315,12 +319,23 @@ def _extract_tile_from_overview(
     return data
 
 
-def invalidate_overview():
-    """Mark the overview stale without deleting the last usable image."""
+def invalidate_overview(cache_dir: Path | None = None):
+    """Mark the overview stale without deleting the last usable image.
+
+    A dirty marker survives restarts so a stale persisted overview is never
+    served after new tiles arrived.
+    """
     global _overview_dirty, _overview_dirty_at
     _overview_dirty = True
     _overview_dirty_at = time.monotonic()
     _overview_tile_cache.clear()
+
+    target = cache_dir if cache_dir is not None else _DATA / ".map_cache"
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        (target / _OVERVIEW_DIRTY_FILE).touch()
+    except OSError as exc:
+        logger.warning("Failed to mark overview cache dirty: %s", exc)
 
 
 @router.get("/admin/map", response_class=HTMLResponse)

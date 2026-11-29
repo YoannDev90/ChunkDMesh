@@ -108,7 +108,7 @@ async def upload_tile(request: Request, token_data: dict = Depends(verify_token)
     cache.set_tile_png(chunk_x, chunk_z, png_data)
 
     # Invalidate overview so it gets rebuilt with new tiles
-    invalidate_overview()
+    invalidate_overview(cache.disk_path)
 
     logger.info("Tile uploaded: chunk_%d_%d (%d bytes)", chunk_x, chunk_z, len(png_data))
     return JSONResponse({"status": "ok", "chunk_x": chunk_x, "chunk_z": chunk_z, "size": len(png_data)})
@@ -147,7 +147,7 @@ async def upload_tiles_batch(request: Request, token_data: dict = Depends(verify
         count += 1
 
     # Invalidate overview once for the whole batch
-    invalidate_overview()
+    invalidate_overview(cache.disk_path)
 
     logger.info("Batch upload: %d tiles (%d bytes compressed)", count, len(body))
     return JSONResponse({"status": "ok", "count": count, "bytes": len(body)})
