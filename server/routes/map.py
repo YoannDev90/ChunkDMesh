@@ -5,7 +5,10 @@ from __future__ import annotations
 import io
 import logging
 import threading
+import time
+from collections import OrderedDict
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
@@ -25,6 +28,12 @@ _map_generator_lock = threading.Lock()
 # Overview cache: image + metadata (bounds + resolution at full scale)
 _overview_cache: tuple[bytes, int, int, int, int, int, int] | None = None
 # (png_data, full_w, full_h, min_chunk_x, max_chunk_x, min_chunk_z, max_chunk_z)
+_overview_image_cache: tuple[bytes, Any] | None = None
+_overview_tile_cache: OrderedDict[tuple[int, int, int], bytes] = OrderedDict()
+_overview_dirty = False
+_overview_dirty_at = 0.0
+_OVERVIEW_DEBOUNCE_SECONDS = 30.0
+_OVERVIEW_TILE_CACHE_MAX = 2048
 
 _overview_lock = threading.Lock()
 
@@ -129,38 +138,105 @@ def _build_overview_image(cache_dir: Path) -> tuple[bytes, int, int, int, int, i
     return (buf.getvalue(), full_w, full_h, min_cx, max_cx, min_cz, max_cz)
 
 
-def _get_or_build_overview(cache_dir: Path) -> tuple[bytes, int, int, int, int, int, int] | None:
-    """Get cached overview + metadata."""
-    global _overview_cache
+def _reset_overview_image() -> None:
+    """Drop the decoded overview image reference."""
+    global _overview_image_cache
+    _overview_image_cache = None
 
-    if _overview_cache is not None:
+
+def _get_overview_image(ov_data: bytes):
+    """Return a decoded overview image, reusing it across tile requests."""
+    global _overview_image_cache
+    if _overview_image_cache is not None and _overview_image_cache[0] is ov_data:
+        return _overview_image_cache[1]
+
+    from PIL import Image
+
+    _reset_overview_image()
+    image = Image.open(io.BytesIO(ov_data))
+    _overview_image_cache = (ov_data, image)
+    return image
+
+
+def _cache_overview_tile(key: tuple[int, int, int], data: bytes) -> None:
+    """Store a rendered z0-z4 tile in the bounded LRU cache."""
+    _overview_tile_cache[key] = data
+    _overview_tile_cache.move_to_end(key)
+    while len(_overview_tile_cache) > _OVERVIEW_TILE_CACHE_MAX:
+        _overview_tile_cache.popitem(last=False)
+
+
+def _load_overview_cache(cache_dir: Path) -> tuple[bytes, int, int, int, int, int, int] | None:
+    """Load a persisted overview image and its metadata."""
+    overview_path = cache_dir / "_overview.png"
+    meta_path = cache_dir / "_overview_meta.txt"
+    if not overview_path.exists() or not meta_path.exists():
+        return None
+    try:
+        parts = meta_path.read_text().strip().split(",")
+        fw, fh, mnx, mxx, mnz, mxz = map(int, parts)
+        return (overview_path.read_bytes(), fw, fh, mnx, mxx, mnz, mxz)
+    except Exception:
+        return None
+
+
+def _write_overview_cache(result: tuple[bytes, int, int, int, int, int, int], cache_dir: Path) -> None:
+    """Atomically persist the overview image and metadata."""
+    data, fw, fh, mnx, mxx, mnz, mxz = result
+    overview_path = cache_dir / "_overview.png"
+    meta_path = cache_dir / "_overview_meta.txt"
+
+    overview_tmp = overview_path.with_name(overview_path.name + ".tmp")
+    overview_tmp.write_bytes(data)
+    overview_tmp.replace(overview_path)
+
+    meta_tmp = meta_path.with_name(meta_path.name + ".tmp")
+    meta_tmp.write_text(f"{fw},{fh},{mnx},{mxx},{mnz},{mxz}")
+    meta_tmp.replace(meta_path)
+
+
+def _get_or_build_overview(cache_dir: Path, force: bool = False) -> tuple[bytes, int, int, int, int, int, int] | None:
+    """Return the overview, rebuilding it at most once per debounce window.
+
+    The previous overview stays available while new tiles arrive, so map
+    requests never block on a full rebuild unless the debounce window elapsed.
+    """
+    global _overview_cache, _overview_dirty
+
+    now = time.monotonic()
+    if (
+        not force
+        and _overview_cache is not None
+        and (not _overview_dirty or now - _overview_dirty_at < _OVERVIEW_DEBOUNCE_SECONDS)
+    ):
         return _overview_cache
 
     with _overview_lock:
-        if _overview_cache is not None:
+        now = time.monotonic()
+        if (
+            not force
+            and _overview_cache is not None
+            and (not _overview_dirty or now - _overview_dirty_at < _OVERVIEW_DEBOUNCE_SECONDS)
+        ):
             return _overview_cache
 
-        overview_path = cache_dir / "_overview.png"
-        meta_path = cache_dir / "_overview_meta.txt"
-
-        if overview_path.exists() and meta_path.exists():
-            try:
-                parts = meta_path.read_text().strip().split(",")
-                fw, fh, mnx, mxx, mnz, mxz = map(int, parts)
-                _overview_cache = (overview_path.read_bytes(), fw, fh, mnx, mxx, mnz, mxz)
-                return _overview_cache
-            except Exception:
-                pass
+        if _overview_cache is None:
+            loaded = _load_overview_cache(cache_dir)
+            if loaded is not None:
+                _overview_cache = loaded
+                if not force and (not _overview_dirty or now - _overview_dirty_at < _OVERVIEW_DEBOUNCE_SECONDS):
+                    return _overview_cache
 
         result = _build_overview_image(cache_dir)
         if result is None:
-            return None
+            return _overview_cache
 
-        data, fw, fh, mnx, mxx, mnz, mxz = result
         _overview_cache = result
+        _overview_dirty = False
+        _reset_overview_image()
+        _overview_tile_cache.clear()
         try:
-            overview_path.write_bytes(data)
-            meta_path.write_text(f"{fw},{fh},{mnx},{mxx},{mnz},{mxz}")
+            _write_overview_cache(result, cache_dir)
         except Exception as e:
             logger.warning("Failed to write overview cache: %s", e)
         return result
@@ -173,6 +249,12 @@ def _extract_tile_from_overview(
     cache_dir: Path,
 ) -> bytes | None:
     """Extract a 256x256 tile for zoom < 5 from the overview image."""
+    cache_key = (zoom, tx, tz)
+    cached = _overview_tile_cache.get(cache_key)
+    if cached is not None:
+        _overview_tile_cache.move_to_end(cache_key)
+        return cached
+
     ov = _get_or_build_overview(cache_dir)
     if ov is None:
         return None
@@ -180,7 +262,7 @@ def _extract_tile_from_overview(
     from PIL import Image
 
     ov_data, full_w, full_h, min_cx, max_cx, min_cz, max_cz = ov
-    ov_img = Image.open(io.BytesIO(ov_data))
+    ov_img = _get_overview_image(ov_data)
     ov_w, ov_h = ov_img.size
 
     # Scale from overview pixels to full-resolution pixels
@@ -216,7 +298,6 @@ def _extract_tile_from_overview(
     ov_px_end_z = min(ov_h, ov_px_start_z + ov_px_size)
 
     if ov_px_end_x - ov_px_start_x < 1 or ov_px_end_z - ov_px_start_z < 1:
-        ov_img.close()
         return None
 
     region = ov_img.crop((ov_px_start_x, ov_px_start_z, ov_px_end_x, ov_px_end_z))
@@ -225,20 +306,17 @@ def _extract_tile_from_overview(
     buf = io.BytesIO()
     region.save(buf, format="PNG", optimize=True)
     region.close()
-    ov_img.close()
-    return buf.getvalue()
+    data = buf.getvalue()
+    _cache_overview_tile(cache_key, data)
+    return data
 
 
 def invalidate_overview():
-    """Call when new tiles are uploaded to force overview rebuild."""
-    global _overview_cache
-    _overview_cache = None
-    overview_path = _DATA / ".map_cache" / "_overview.png"
-    if overview_path.exists():
-        overview_path.unlink(missing_ok=True)
-    meta_path = _DATA / ".map_cache" / "_overview_meta.txt"
-    if meta_path.exists():
-        meta_path.unlink(missing_ok=True)
+    """Mark the overview stale without deleting the last usable image."""
+    global _overview_dirty, _overview_dirty_at
+    _overview_dirty = True
+    _overview_dirty_at = time.monotonic()
+    _overview_tile_cache.clear()
 
 
 @router.get("/admin/map", response_class=HTMLResponse)
