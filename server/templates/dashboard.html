@@ -270,9 +270,17 @@ function resetTasks() {
 }
 
 // ── Poll loop ────────────────────────────────────────
+function ensureAdminToken() {
+    if (!localStorage.getItem('chunkdmeshAdminToken')) {
+        const token = prompt('Admin token (CHUNKDMESH_ADMIN_TOKEN):');
+        if (token) localStorage.setItem('chunkdmeshAdminToken', token);
+    }
+}
+
 async function poll() {
     await Promise.all([updateProject(), updateHeatmap(), updateRequests(), updateLogs()]);
 }
+ensureAdminToken();
 poll();
 setInterval(poll, 2000);
 </script>
