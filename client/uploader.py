@@ -3,12 +3,14 @@ from __future__ import annotations
 import hashlib
 import json
 import struct
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
 import zstd
 
 _BATCH_SIZE = 50
+_UPLOAD_WORKERS = 4
 
 
 class RegionUploader:
@@ -142,39 +144,47 @@ class RegionUploader:
         return resp.json()
 
     def upload_tiles_batch(self, tile_paths: dict[str, Path], output_dir: Path) -> dict:
-        """Upload multiple PNG tiles in batches of 50."""
+        """Upload multiple PNG tiles in batches, keeping several in flight."""
         uploaded = 0
-        errors = []
+        errors: list[str] = []
         pending: list[tuple[int, int, bytes]] = []
 
-        for stem, png_path in tile_paths.items():
-            parts = stem.split("_")
-            if len(parts) != 3:
-                continue
-            try:
-                chunk_x = int(parts[1])
-                chunk_z = int(parts[2])
-            except ValueError:
-                continue
-
-            png_data = png_path.read_bytes()
-            pending.append((chunk_x, chunk_z, png_data))
-
-            if len(pending) >= _BATCH_SIZE:
+        def collect(futures: list[tuple[Future[dict], int]]) -> None:
+            nonlocal uploaded
+            for future, count in futures:
                 try:
-                    result = self._upload_batch(pending)
-                    uploaded += result.get("count", len(pending))
+                    result = future.result()
+                    uploaded += result.get("count", count)
                 except Exception as e:
-                    errors.append(f"batch of {len(pending)}: {e}")
-                pending.clear()
+                    errors.append(f"batch of {count}: {e}")
 
-        # Upload remaining tiles
-        if pending:
-            try:
-                result = self._upload_batch(pending)
-                uploaded += result.get("count", len(pending))
-            except Exception as e:
-                errors.append(f"final batch of {len(pending)}: {e}")
+        with ThreadPoolExecutor(max_workers=_UPLOAD_WORKERS) as pool:
+            in_flight: list[tuple[Future[dict], int]] = []
+
+            def submit(batch: list[tuple[int, int, bytes]]) -> None:
+                in_flight.append((pool.submit(self._upload_batch, batch), len(batch)))
+                if len(in_flight) >= _UPLOAD_WORKERS:
+                    collect(in_flight)
+                    in_flight.clear()
+
+            for stem, png_path in tile_paths.items():
+                parts = stem.split("_")
+                if len(parts) != 3:
+                    continue
+                try:
+                    chunk_x = int(parts[1])
+                    chunk_z = int(parts[2])
+                except ValueError:
+                    continue
+
+                pending.append((chunk_x, chunk_z, png_path.read_bytes()))
+                if len(pending) >= _BATCH_SIZE:
+                    submit(pending)
+                    pending = []
+
+            if pending:
+                submit(pending)
+            collect(in_flight)
 
         return {"uploaded": uploaded, "errors": errors}
 

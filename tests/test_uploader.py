@@ -2,6 +2,9 @@
 
 import hashlib
 import json
+import struct
+import threading
+import time
 
 import httpx
 import zstd
@@ -55,3 +58,48 @@ def test_upload_file_streams_raw_bytes_and_hashes(tmp_path):
 
     assert result["client_hash"] == expected_hash
     assert len(requests) == 1
+
+
+def test_upload_tiles_batch_keeps_several_batches_in_flight(tmp_path):
+    tile_paths = {}
+    for index in range(120):
+        path = tmp_path / f"chunk_{index}_0.png"
+        path.write_bytes(b"png")
+        tile_paths[path.stem] = path
+
+    lock = threading.Lock()
+    in_flight = 0
+    max_in_flight = 0
+    request_count = 0
+
+    def handler(request):
+        nonlocal in_flight, max_in_flight, request_count
+        data = zstd.decompress(request.content)
+        count = 0
+        offset = 0
+        while offset + 12 <= len(data):
+            size = struct.unpack_from("<I", data, offset + 8)[0]
+            offset += 12 + size
+            count += 1
+        with lock:
+            request_count += 1
+            in_flight += 1
+            max_in_flight = max(max_in_flight, in_flight)
+        try:
+            time.sleep(0.05)
+            return httpx.Response(200, json={"status": "ok", "count": count})
+        finally:
+            with lock:
+                in_flight -= 1
+
+    uploader = RegionUploader("http://server", "token")
+    uploader._client.close()
+    uploader._client = httpx.Client(transport=httpx.MockTransport(handler))
+    try:
+        result = uploader.upload_tiles_batch(tile_paths, tmp_path)
+    finally:
+        uploader.close()
+
+    assert result == {"uploaded": 120, "errors": []}
+    assert request_count == 3
+    assert max_in_flight > 1
