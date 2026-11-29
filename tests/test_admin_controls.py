@@ -155,3 +155,21 @@ def test_admin_reads_require_token(api_client):
     resp = api_client.get("/admin/project", headers=_headers())
     assert resp.status_code == 200
     assert resp.json()["paused"] is False
+
+
+def test_list_worlds(api_client):
+    import asyncio
+
+    async def seed():
+        async with get_db_session() as session:
+            world = World(name="controls-world", seed=7)
+            session.add(world)
+            await session.flush()
+            session.add(Batch(world_id=world.id, region_x=0, region_z=0, status="pending"))
+            await session.commit()
+
+    asyncio.run(seed())
+    resp = api_client.get("/admin/worlds", headers=_headers())
+    assert resp.status_code == 200
+    assert resp.json()["worlds"][0]["name"] == "controls-world"
+    assert resp.json()["worlds"][0]["batches"] == 1

@@ -17,7 +17,7 @@ from fastapi.templating import Jinja2Templates
 from p2p_server import create_torrent
 from routes.auth import require_admin
 from s3_storage import create_storage_from_env
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from storage_manager import ChunkStorage
 from tasker import fill_tasks_table
 
@@ -378,6 +378,34 @@ async def get_requests(token_data: dict = Depends(require_admin)):
 
     recent = server_state.recent_requests()
     return JSONResponse({"requests": [{"ts": ts, "path": path, "status": status} for ts, path, status in recent[-50:]]})
+
+
+@router.get("/admin/worlds")
+async def list_worlds(token_data: dict = Depends(require_admin)):
+    """List known worlds and their batch counts."""
+    async with get_db_session() as session:
+        rows = (
+            await session.execute(
+                select(World, func.count(Batch.id))
+                .outerjoin(Batch, Batch.world_id == World.id)
+                .group_by(World.id)
+                .order_by(World.id)
+            )
+        ).all()
+    return JSONResponse(
+        {
+            "worlds": [
+                {
+                    "id": world.id,
+                    "name": world.name,
+                    "seed": world.seed,
+                    "status": world.status,
+                    "batches": count,
+                }
+                for world, count in rows
+            ]
+        }
+    )
 
 
 @router.get("/admin/project")
