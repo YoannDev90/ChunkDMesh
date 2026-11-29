@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import struct
+import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
@@ -78,31 +79,38 @@ class RegionUploader:
                 hasher.update(chunk)
                 yield chunk
 
-    def upload_file(self, batch_id: int, mca_path: Path) -> dict:
+    def upload_file(self, batch_id: int, mca_path: Path, attempts: int = 3) -> dict:
         """Stream an uncompressed .mca file to the server while hashing it.
 
         .mca files already use per-chunk zlib compression, so zstd buys little
         here. Streaming avoids loading the whole region into memory.
         """
-        hasher = hashlib.sha256()
-        resp = self._client.put(
-            f"{self.server_url}/tasks/upload/{batch_id}",
-            content=self._iter_file(mca_path, hasher),
-            headers={
-                **self.headers,
-                "Content-Type": "application/octet-stream",
-                "Content-Encoding": "identity",
-                "X-Content-Encoding": "identity",
-                "X-Filename": mca_path.name,
-            },
-            timeout=120,
-        )
-        resp.raise_for_status()
-        result = resp.json()
-        result["client_hash"] = hasher.hexdigest()
-        return result
+        for attempt in range(1, attempts + 1):
+            hasher = hashlib.sha256()
+            try:
+                resp = self._client.put(
+                    f"{self.server_url}/tasks/upload/{batch_id}",
+                    content=self._iter_file(mca_path, hasher),
+                    headers={
+                        **self.headers,
+                        "Content-Type": "application/octet-stream",
+                        "Content-Encoding": "identity",
+                        "X-Content-Encoding": "identity",
+                        "X-Filename": mca_path.name,
+                    },
+                    timeout=120,
+                )
+                resp.raise_for_status()
+                result = resp.json()
+                result["client_hash"] = hasher.hexdigest()
+                return result
+            except (httpx.HTTPError, OSError):
+                if attempt == attempts:
+                    raise
+                time.sleep(2 ** (attempt - 1))
+        raise RuntimeError("unreachable")
 
-    def submit_hashes(self, batch_id: int, chunk_hashes: dict[str, str]) -> dict:
+    def submit_hashes(self, batch_id: int, chunk_hashes: dict[str, str], attempts: int = 3) -> dict:
         """Submit file hashes to server for batch completion.
 
         Args:
@@ -111,9 +119,27 @@ class RegionUploader:
 
         Returns: Server response dict.
         """
+        for attempt in range(1, attempts + 1):
+            try:
+                resp = self._client.post(
+                    f"{self.server_url}/tasks/submit",
+                    json={"batch_id": batch_id, "chunk_hashes": chunk_hashes},
+                    headers=self.headers,
+                    timeout=30,
+                )
+                resp.raise_for_status()
+                return resp.json()
+            except httpx.HTTPError:
+                if attempt == attempts:
+                    raise
+                time.sleep(2 ** (attempt - 1))
+        raise RuntimeError("unreachable")
+
+    def report_failure(self, batch_id: int, reason: str) -> dict:
+        """Report a failed batch so the server can requeue it."""
         resp = self._client.post(
-            f"{self.server_url}/tasks/submit",
-            json={"batch_id": batch_id, "chunk_hashes": chunk_hashes},
+            f"{self.server_url}/tasks/fail",
+            json={"batch_id": batch_id, "reason": reason},
             headers=self.headers,
             timeout=30,
         )

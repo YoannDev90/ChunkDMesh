@@ -11,12 +11,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import uvicorn
-from constants import HEARTBEAT_TIMEOUT_SECONDS
+from constants import HEARTBEAT_TIMEOUT_SECONDS, MAX_TASK_RETRIES
 from db import Batch, Client, get_db_session
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from routes import admin, assets, auth, client, map, tasks, tiles
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from state import server_state
 
 logger = logging.getLogger(__name__)
@@ -44,7 +44,14 @@ async def _sweep_dead_clients_once() -> int:
                 Batch.assigned_to.in_(dead_clients),
                 Batch.status.in_(["assigned", "working"]),
             )
-            .values(status="pending", assigned_to=None)
+            .values(
+                status=case(
+                    (Batch.retry_count + 1 >= MAX_TASK_RETRIES, "failed"),
+                    else_="pending",
+                ),
+                assigned_to=None,
+                retry_count=Batch.retry_count + 1,
+            )
         )
         reassigned = max(0, result.rowcount or 0)
         if reassigned:

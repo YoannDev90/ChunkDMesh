@@ -118,7 +118,7 @@ def run_work_loop(
         set_status_fn("generating", f"Region {region_label}")
 
         with monitor.measure("chunky_generation"):
-            _run_chunky(
+            generation_ok = _run_chunky(
                 chunky,
                 rcon,
                 x1,
@@ -135,6 +135,11 @@ def run_work_loop(
                 expected_chunks,
             )
 
+        if not generation_ok:
+            _report_failure(uploader, batch_id, "chunky generation failed or timed out", log_fn)
+            set_status_fn("idle", "Waiting for next task")
+            continue
+
         # Generate map tiles from .mca using mcmap
         if tiler:
             set_status_fn("tiling", f"Region {region_label}")
@@ -149,7 +154,7 @@ def run_work_loop(
                     log_fn,
                 )
 
-        _upload_and_submit(
+        if not _upload_and_submit(
             server_url,
             auth_headers,
             batch_id,
@@ -161,7 +166,8 @@ def run_work_loop(
             region_label,
             expected_chunks,
             log_fn,
-        )
+        ):
+            _report_failure(uploader, batch_id, "region upload or hash submission failed", log_fn)
 
         set_status_fn("idle", "Waiting for next task")
 
@@ -228,6 +234,7 @@ def _run_chunky(
     last_log = 0.0
     seen_progress = False
     last_chunks_done = 0
+    completed = False
 
     while True:
         elapsed = _time.time() - start_t
@@ -261,12 +268,14 @@ def _run_chunky(
                 "⛏️ ",
                 f"Region {region_label} done in {elapsed:.1f}s ({last_chunks_done}/{expected_chunks_local} chunks)",
             )
+            completed = True
             break
         if seen_progress and last_chunks_done >= expected_chunks_local and expected_chunks_local > 0:
             log_fn(
                 "⛏️ ",
                 f"Region {region_label} done ({last_chunks_done}/{expected_chunks_local} chunks) in {elapsed:.1f}s",
             )
+            completed = True
             break
         if info["not_running"]:
             if seen_progress:
@@ -274,11 +283,14 @@ def _run_chunky(
                     "⛏️ ",
                     f"Region {region_label} done in {elapsed:.1f}s ({last_chunks_done}/{expected_chunks_local} chunks)",
                 )
+                completed = True
                 break
             elif elapsed > 30:
-                log_fn("⚠️ ", f"Region {region_label} — no progress after {elapsed:.0f}s, assuming done")
+                log_fn("⚠️ ", f"Region {region_label} — no progress after {elapsed:.0f}s, marking failed")
                 break
         _time.sleep(2.0)
+
+    return completed
 
 
 def _upload_and_submit(
@@ -339,7 +351,7 @@ def _upload_and_submit(
                 f"Expected {expected_file.name} not found/stable after 60s for region {region_label}; "
                 "not uploading or submitting",
             )
-            return
+            return False
 
         try:
             upload_result = uploader.upload_file(batch_id, expected_file)
@@ -347,7 +359,7 @@ def _upload_and_submit(
             log_fn("📤", f"Uploaded {expected_file.name} ({expected_file.stat().st_size} bytes)")
         except Exception as e:
             log_fn("❌", f"Upload failed for {expected_file.name}: {e}")
-            return
+            return False
 
         log_fn("🔑", f"Submitting hash for {expected_file.name} (batch #{batch_id})...")
         try:
@@ -355,8 +367,19 @@ def _upload_and_submit(
             log_fn("🔑", f"Submit result: {submit_result}")
         except Exception as e:
             log_fn("❌", f"Hash submission failed: {e}")
+            return False
+        return True
     finally:
         rcon.run("save-on")
+
+
+def _report_failure(uploader, batch_id: int, reason: str, log_fn) -> None:
+    """Best-effort notification so a failed batch is not stuck in working."""
+    try:
+        result = uploader.report_failure(batch_id, reason)
+        log_fn("♻", f"Batch #{batch_id} requeued: {result.get('status')}")
+    except Exception as e:
+        log_fn("❌", f"Could not report batch #{batch_id} failure: {e}")
 
 
 def _generate_tiles(tiler, uploader, region_dir, rx, rz, region_label, log_fn):

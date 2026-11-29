@@ -8,7 +8,7 @@ import logging
 import zstd
 from anyio import open_file, to_thread
 from config import Config
-from constants import sanitize_filename
+from constants import MAX_TASK_RETRIES, sanitize_filename
 from db import Batch, Validation, get_db_session
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -72,6 +72,13 @@ class SubmitTasksRequest(BaseModel):
     chunk_hashes: dict[str, str]
 
 
+class FailTaskRequest(BaseModel):
+    """Client-reported task failure payload."""
+
+    batch_id: int
+    reason: str = ""
+
+
 @router.get("/batch")
 async def get_batch(request: Request, token_data: dict = Depends(verify_token)):
     """Assign next available batch to requesting client."""
@@ -93,6 +100,41 @@ async def get_batch(request: Request, token_data: dict = Depends(verify_token)):
 def _expected_region_filename(region_x: int, region_z: int) -> str:
     """Return the only region file a batch is allowed to upload."""
     return f"r.{region_x}.{region_z}.mca"
+
+
+@router.post("/fail")
+async def fail_task(fail_request: FailTaskRequest, request: Request, token_data: dict = Depends(verify_token)):
+    """Requeue a batch after a client-side generation/upload failure."""
+    client_id = token_data.get("client_id")
+    if not client_id:
+        raise HTTPException(status_code=400, detail="Invalid token payload")
+
+    async with get_db_session() as session:
+        result = await session.execute(select(Batch).where(Batch.id == fail_request.batch_id).limit(1))
+        batch = result.scalar_one_or_none()
+        if not batch:
+            raise HTTPException(status_code=404, detail="Batch not found")
+        if batch.assigned_to != client_id:
+            raise HTTPException(status_code=403, detail="Batch is not assigned to this client")
+        if batch.status in ("completed", "validated"):
+            raise HTTPException(status_code=409, detail=f"Batch is already {batch.status}")
+
+        batch.retry_count += 1
+        batch.assigned_to = None
+        batch.status = "failed" if batch.retry_count >= MAX_TASK_RETRIES else "pending"
+        await session.commit()
+        status = batch.status
+        retry_count = batch.retry_count
+
+    logger.warning(
+        "batch failure: batch=%s client=%s retry=%s status=%s reason=%s",
+        fail_request.batch_id,
+        client_id,
+        retry_count,
+        status,
+        fail_request.reason,
+    )
+    return JSONResponse({"status": status, "batch_id": fail_request.batch_id, "retry_count": retry_count})
 
 
 @router.post("/submit")
@@ -164,7 +206,11 @@ async def submit_tasks(
 
         logger.info("hash validation: batch=%s valid=%s/%s", batch_id, int(all_valid), 1)
 
-        batch.status = "completed" if all_valid else "hash_error"
+        if all_valid:
+            batch.status = "completed"
+        else:
+            batch.retry_count += 1
+            batch.status = "failed" if batch.retry_count >= MAX_TASK_RETRIES else "hash_error"
 
         config = Config()
         if config.verification and all_valid:
@@ -199,10 +245,9 @@ async def submit_tasks(
                     other_batch.status = "validated"
                     logger.info("batch validated: batch=%s other=%s", batch_id, other_batch.id)
                 else:
-                    batch.status = "hash_error"
-                    other_batch.status = "hash_error"
-                    batch.retry_count += 1
-                    other_batch.retry_count += 1
+                    for mismatched in (batch, other_batch):
+                        mismatched.retry_count += 1
+                        mismatched.status = "failed" if mismatched.retry_count >= MAX_TASK_RETRIES else "hash_error"
                     logger.warning("redundancy mismatch: batch=%s other=%s", batch_id, other_batch.id)
 
         await session.commit()
