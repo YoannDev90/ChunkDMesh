@@ -10,7 +10,7 @@ import random
 from config import Config
 from db import Batch, Task, World, get_db_session
 from geometry import generate_spiral_order, region_intersects_shape
-from sqlalchemy import func, select
+from sqlalchemy import func, insert, literal, select
 from sqlalchemy.exc import IntegrityError
 
 logger = logging.getLogger(__name__)
@@ -91,39 +91,33 @@ async def _claim_task(client_id: int, config, max_assign: int):
             .scalar_subquery()
         )
 
-        task_query = (
+        candidate = (
             select(
-                Task.region_x,
-                Task.region_z,
-                count_subq.label("assignment_count"),
+                literal(client_id).label("assigned_to"),
+                literal(world.id).label("world_id"),
+                Task.region_x.label("region_x"),
+                Task.region_z.label("region_z"),
+                count_subq.label("assignment_slot"),
+                literal("assigned").label("status"),
             )
             .where(count_subq < max_assign)
             .order_by(Task.id)
             .limit(1)
         )
-
-        rows = (await session.execute(task_query)).all()
-        if not rows:
-            raise ValueError("No available tasks")
-
-        row = rows[0]
-        slot = int(row.assignment_count)
         result = await session.execute(
-            Batch.__table__.insert()
-            .values(
-                assigned_to=client_id,
-                world_id=world.id,
-                region_x=row.region_x,
-                region_z=row.region_z,
-                assignment_slot=slot,
-                status="assigned",
+            insert(Batch)
+            .from_select(
+                ["assigned_to", "world_id", "region_x", "region_z", "assignment_slot", "status"],
+                candidate,
             )
-            .returning(Batch.id)
+            .returning(Batch.id, Batch.region_x, Batch.region_z)
         )
-        batch_id = result.scalar_one()
+        row = result.one_or_none()
+        if row is None:
+            raise ValueError("No available tasks")
         await session.commit()
 
-    return batch_id, [(row.region_x, row.region_z)]
+    return row.id, [(row.region_x, row.region_z)]
 
 
 async def attribute_tasks_to_client(client_id: int):
