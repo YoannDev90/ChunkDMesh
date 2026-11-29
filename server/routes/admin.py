@@ -322,6 +322,17 @@ async def compact_storage(request: Request, token_data: dict = Depends(require_a
     return JSONResponse({"status": "compacted", **result})
 
 
+@router.post("/admin/prune-tiles")
+async def prune_tiles(request: Request, older_than_days: int = 30, token_data: dict = Depends(require_admin)):
+    """Delete tile and hover cache files older than the requested age."""
+    from routes.map import _init_map_generator
+
+    if older_than_days < 1:
+        raise HTTPException(status_code=400, detail="older_than_days must be >= 1")
+    result = _init_map_generator()["cache"].prune(older_than_days * 86400)
+    return JSONResponse({"status": "pruned", "older_than_days": older_than_days, **result})
+
+
 @router.delete("/admin/archives/{filename}")
 async def delete_archive(filename: str, request: Request, token_data: dict = Depends(require_admin)):
     """Delete one export archive by filename."""

@@ -34,3 +34,26 @@ class TestTileCache:
         data = {"block": "stone", "biome": "plains"}
         cache.set_hover_data(10, 20, data)
         assert cache.get_hover_data(10, 20) == data
+
+
+def test_prune_removes_only_old_cache_files(tmp_path):
+    import os
+    import time
+
+    cache = TileCache(tmp_path, max_mem_size=10)
+    cache.set_tile_png(1, 2, b"old")
+    cache.set_hover_data(1, 2, {"old": True})
+    cache.set_tile_png(3, 4, b"new")
+
+    old = time.time() - 10 * 86400
+    for name in ("z5_x1_z2.png", "hover_1_2.json"):
+        os.utime(tmp_path / name, (old, old))
+
+    result = cache.prune(7 * 86400)
+
+    assert result["removed"] == 2
+    assert not (tmp_path / "z5_x1_z2.png").exists()
+    assert not (tmp_path / "hover_1_2.json").exists()
+    assert (tmp_path / "z5_x3_z4.png").exists()
+    assert "tile:1:2" not in cache._mem_cache
+    assert "hover:1:2" not in cache._mem_cache

@@ -1,6 +1,7 @@
 import json
 import logging
 import threading
+import time
 from collections import OrderedDict
 from pathlib import Path
 
@@ -90,6 +91,50 @@ class TileCache:
                 self._evict()
         except Exception as e:
             logger.warning("Failed to write hover cache %s: %s", path, e)
+
+    def prune(self, max_age_seconds: int) -> dict:
+        """Delete tile/hover files older than max_age_seconds."""
+        cutoff = time.time() - max_age_seconds
+        removed = 0
+        freed = 0
+        with self._lock:
+            for path in self.disk_path.iterdir():
+                if not path.is_file():
+                    continue
+                try:
+                    if path.stat().st_mtime >= cutoff:
+                        continue
+                except OSError:
+                    continue
+
+                key = None
+                if path.name.startswith("z5_x") and path.suffix == ".png":
+                    try:
+                        _, coords = path.stem.split("x", 1)
+                        x, z = coords.split("_z")
+                        key = f"tile:{x}:{z}"
+                    except ValueError:
+                        pass
+                elif path.name.startswith("hover_") and path.suffix == ".json":
+                    try:
+                        coords = path.stem.removeprefix("hover_")
+                        x, z = coords.split("_")
+                        key = f"hover:{x}:{z}"
+                    except ValueError:
+                        pass
+                if key is None:
+                    continue
+
+                try:
+                    freed += path.stat().st_size
+                    path.unlink()
+                except OSError:
+                    continue
+                self._mem_cache.pop(key, None)
+                removed += 1
+
+        logger.info("Pruned %d cache files, freed %.1f MB", removed, freed / (1024 * 1024))
+        return {"removed": removed, "freed_mb": round(freed / (1024 * 1024), 1)}
 
     def invalidate_tile(self, chunk_x: int, chunk_z: int):
         """Remove tile and hover data from cache."""
