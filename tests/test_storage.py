@@ -1,5 +1,7 @@
 """Tests for storage manager dedup and thread safety."""
 
+import hashlib
+
 from storage_manager import ChunkStorage
 
 
@@ -11,6 +13,24 @@ class TestChunkStorage:
         assert size == 9
         data = storage.read_mca("r.0.0.mca")
         assert data == b"test data"
+
+    def test_write_from_path_moves_temp_and_dedups(self, tmp_path):
+        storage = ChunkStorage(tmp_path)
+        source = storage.temp_path(".mca.tmp")
+        source.write_bytes(b"streamed data")
+        digest = hashlib.sha256(b"streamed data").hexdigest()
+
+        sha, size = storage.write_mca_from_path("r.2.2.mca", source, digest, 13)
+
+        assert (sha, size) == (digest, 13)
+        assert not source.exists()
+        assert (tmp_path / "r.2.2.mca").read_bytes() == b"streamed data"
+
+        duplicate = storage.temp_path(".mca.tmp")
+        duplicate.write_bytes(b"streamed data")
+        storage.write_mca_from_path("r.3.3.mca", duplicate, digest, 13)
+        assert not duplicate.exists()
+        assert (tmp_path / "r.2.2.mca").stat().st_nlink >= 2
 
     def test_dedup_creates_hardlink(self, tmp_path):
         storage = ChunkStorage(tmp_path)

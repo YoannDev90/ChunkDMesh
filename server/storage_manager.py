@@ -1,6 +1,8 @@
 import hashlib
 import logging
+import os
 import shutil
+import tempfile
 import threading
 import uuid
 from pathlib import Path
@@ -29,46 +31,66 @@ class ChunkStorage:
         d.mkdir(parents=True, exist_ok=True)
         return d / sha256
 
+    def temp_path(self, suffix: str = ".tmp") -> Path:
+        """Create a unique temporary path inside the storage directory."""
+        fd, name = tempfile.mkstemp(dir=self.regions_dir, prefix=".upload-", suffix=suffix)
+        os.close(fd)
+        return Path(name)
+
+    def _link_blob_to_dest(self, blob: Path, filename: str) -> None:
+        """Expose a blob under its region filename, replacing stale contents."""
+        dest = self.regions_dir / filename
+        if dest.exists():
+            try:
+                if dest.samefile(blob):
+                    return
+            except OSError:
+                pass
+            # A retry may produce different bytes for the same region name.
+            # Replace atomically so the stored file matches the latest upload.
+            tmp_dest = dest.with_name(f".{dest.name}.{uuid.uuid4().hex}.tmp")
+            try:
+                try:
+                    tmp_dest.hardlink_to(blob)
+                except OSError:
+                    shutil.copy2(blob, tmp_dest)
+                tmp_dest.replace(dest)
+            finally:
+                tmp_dest.unlink(missing_ok=True)
+        else:
+            try:
+                dest.hardlink_to(blob)
+            except OSError:
+                shutil.copy2(blob, dest)
+
+    def write_mca_from_path(self, filename: str, source: Path, sha256: str, raw_size: int) -> tuple[str, int]:
+        """Store a completed temp file with dedup. Returns (sha256, raw_size)."""
+        with self._write_lock:
+            blob = self._blob_path(sha256)
+            if not blob.exists():
+                try:
+                    source.replace(blob)
+                except OSError:
+                    shutil.copy2(source, blob)
+                    source.unlink(missing_ok=True)
+            else:
+                source.unlink(missing_ok=True)
+
+            self._link_blob_to_dest(blob, filename)
+
+        return sha256, raw_size
+
     def write_mca(self, filename: str, data: bytes) -> tuple[str, int]:
         """Store region file with dedup. Returns (sha256, raw_size)."""
         sha256 = hashlib.sha256(data).hexdigest()
         raw_size = len(data)
 
-        with self._write_lock:
-            blob = self._blob_path(sha256)
-            if not blob.exists():
-                tmp = blob.with_suffix(".tmp")
-                tmp.write_bytes(data)
-                try:
-                    tmp.rename(blob)
-                except FileExistsError:
-                    tmp.unlink()
-
-            dest = self.regions_dir / filename
-            if dest.exists():
-                try:
-                    if dest.samefile(blob):
-                        return sha256, raw_size
-                except OSError:
-                    pass
-                # A retry may produce different bytes for the same region name.
-                # Replace atomically so the stored file matches the latest upload.
-                tmp_dest = dest.with_name(f".{dest.name}.{uuid.uuid4().hex}.tmp")
-                try:
-                    try:
-                        tmp_dest.hardlink_to(blob)
-                    except OSError:
-                        shutil.copy2(blob, tmp_dest)
-                    tmp_dest.replace(dest)
-                finally:
-                    tmp_dest.unlink(missing_ok=True)
-            else:
-                try:
-                    dest.hardlink_to(blob)
-                except OSError:
-                    shutil.copy2(blob, dest)
-
-        return sha256, raw_size
+        tmp = self.temp_path(".mca.tmp")
+        try:
+            tmp.write_bytes(data)
+            return self.write_mca_from_path(filename, tmp, sha256, raw_size)
+        finally:
+            tmp.unlink(missing_ok=True)
 
     def read_mca(self, filename: str) -> bytes | None:
         """Read region file bytes. Returns None if missing."""

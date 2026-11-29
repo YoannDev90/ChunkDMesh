@@ -68,30 +68,37 @@ class RegionUploader:
         """
         return zstd.compress(data, level)
 
+    @staticmethod
+    def _iter_file(path: Path, hasher):
+        """Yield file chunks while updating a SHA-256 hasher."""
+        with path.open("rb") as fh:
+            while chunk := fh.read(1024 * 1024):
+                hasher.update(chunk)
+                yield chunk
+
     def upload_file(self, batch_id: int, mca_path: Path) -> dict:
-        """Upload compressed .mca file to server.
+        """Stream an uncompressed .mca file to the server while hashing it.
 
-        Args:
-            batch_id: Batch ID.
-            mca_path: Path to .mca file.
-
-        Returns: Server response dict.
+        .mca files already use per-chunk zlib compression, so zstd buys little
+        here. Streaming avoids loading the whole region into memory.
         """
-        raw = mca_path.read_bytes()
-        compressed = self.compress_zstd(raw)
-
+        hasher = hashlib.sha256()
         resp = self._client.put(
             f"{self.server_url}/tasks/upload/{batch_id}",
-            content=compressed,
+            content=self._iter_file(mca_path, hasher),
             headers={
                 **self.headers,
                 "Content-Type": "application/octet-stream",
+                "Content-Encoding": "identity",
+                "X-Content-Encoding": "identity",
                 "X-Filename": mca_path.name,
             },
             timeout=120,
         )
         resp.raise_for_status()
-        return resp.json()
+        result = resp.json()
+        result["client_hash"] = hasher.hexdigest()
+        return result
 
     def submit_hashes(self, batch_id: int, chunk_hashes: dict[str, str]) -> dict:
         """Submit file hashes to server for batch completion.
@@ -219,13 +226,12 @@ class RegionUploader:
 
         print(f"Found {len(mca_files)} .mca files")
 
-        hashes = self.compute_hashes(mca_files)
-        print(f"Computed hashes for {len(hashes)} files")
-
+        hashes: dict[str, str] = {}
         for mca in mca_files:
             name = mca.name
             print(f"Uploading {name} ({mca.stat().st_size} bytes)...")
             result = self.upload_file(batch_id, mca)
+            hashes[name] = result["client_hash"]
             print(f"  -> {result}")
 
         print("Submitting hashes...")

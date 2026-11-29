@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 
 import zstd
+from anyio import open_file
 from config import Config
 from constants import sanitize_filename
 from db import Batch, Validation, get_db_session
@@ -22,6 +24,29 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/tasks", tags=["tasks"])
 
 _ZSTD_MAX_RATIO = 16
+_MAX_UPLOAD_BYTES = 1024 * 1024 * 1024
+
+
+async def _stream_to_storage(request: Request, storage: ChunkStorage, filename: str) -> tuple[str, int, int]:
+    """Stream an uncompressed .mca body to disk while hashing it.
+
+    Returns (sha256, raw_size, bytes_received).
+    """
+    raw_tmp = storage.temp_path(".mca.tmp")
+    hasher = hashlib.sha256()
+    size = 0
+    try:
+        async with await open_file(raw_tmp, "wb") as out:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > _MAX_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail="Region file too large")
+                hasher.update(chunk)
+                await out.write(chunk)
+        sha256, raw_size = storage.write_mca_from_path(filename, raw_tmp, hasher.hexdigest(), size)
+        return sha256, raw_size, size
+    finally:
+        raw_tmp.unlink(missing_ok=True)
 
 
 def _safe_decompress(body: bytes, max_decompressed: int) -> bytes:
@@ -230,11 +255,14 @@ async def upload_chunks(batch_id: int, request: Request, token_data: dict = Depe
             detail=f"Batch {batch_id} expects {expected_filename}, got {filename}",
         )
 
-    chunk_data = await request.body()
-    decompressed_data = _safe_decompress(chunk_data, max_decompressed=1024 * 1024 * 1024)
-
     storage = ChunkStorage()
-    sha256_hash, raw_size = storage.write_mca(filename, decompressed_data)
+    if request.headers.get("X-Content-Encoding", "").lower() == "identity":
+        sha256_hash, raw_size, compressed_size = await _stream_to_storage(request, storage, filename)
+    else:
+        chunk_data = await request.body()
+        decompressed_data = _safe_decompress(chunk_data, max_decompressed=1024 * 1024 * 1024)
+        sha256_hash, raw_size = storage.write_mca(filename, decompressed_data)
+        compressed_size = len(chunk_data)
 
     async with get_db_session() as session:
         existing = await session.execute(
@@ -265,7 +293,7 @@ async def upload_chunks(batch_id: int, request: Request, token_data: dict = Depe
         filename,
         sha256_hash,
         raw_size,
-        len(chunk_data),
+        compressed_size,
     )
     return JSONResponse(
         {
