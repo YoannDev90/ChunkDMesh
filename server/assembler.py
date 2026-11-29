@@ -1,6 +1,8 @@
 import logging
 from pathlib import Path
 
+from db import Batch, World, get_db_session
+from sqlalchemy import select
 from storage_manager import REGIONS_DIR
 
 logger = logging.getLogger(__name__)
@@ -9,52 +11,95 @@ EXPORTS_DIR = Path(__file__).resolve().parent.parent / "data" / "exports"
 
 
 class RegionAssembler:
-    """Assemble region files from flat storage into export dir.
+    """Assemble validated region files from flat storage into an export dir.
 
-    Since we now store directly in data/regions/, assembly is just
-    a copy/link to the export directory for .tar.gz packaging.
+    Only batches that belong to the configured world and reached a successful
+    final state are copied. With verification enabled, only ``validated``
+    batches qualify; otherwise ``completed`` (or ``validated``) do.
     """
 
-    def __init__(self, world_name: str, exports_dir: Path = EXPORTS_DIR):
+    def __init__(
+        self,
+        world_name: str,
+        exports_dir: Path = EXPORTS_DIR,
+        regions_dir: Path = REGIONS_DIR,
+        verification: bool = False,
+    ):
         """Initialize assembler for given world name."""
         self.world_name = world_name
         self.exports_dir = exports_dir
+        self.regions_dir = regions_dir
+        self.verification = verification
         self.world_dir = exports_dir / world_name
         self.region_dir = self.world_dir / "world" / "region"
 
+    async def _expected_filenames(self) -> set[str]:
+        """Return the region filenames that are valid for this world."""
+        statuses = ["validated"] if self.verification else ["completed", "validated"]
+        async with get_db_session() as session:
+            world_result = await session.execute(select(World).where(World.name == self.world_name).limit(1))
+            world = world_result.scalar_one_or_none()
+            if not world:
+                return set()
+
+            rows = (
+                await session.execute(
+                    select(Batch.region_x, Batch.region_z)
+                    .where(Batch.world_id == world.id, Batch.status.in_(statuses))
+                    .distinct()
+                )
+            ).all()
+        return {f"r.{row.region_x}.{row.region_z}.mca" for row in rows}
+
     async def assemble(self) -> dict:
-        """Copy all validated region files from flat storage to export dir."""
+        """Copy validated region files for the world into the export dir."""
+        expected = await self._expected_filenames()
         self.region_dir.mkdir(parents=True, exist_ok=True)
 
-        regions = REGIONS_DIR
-        if not regions.exists():
-            return {"assembled": 0, "total": 0, "errors": []}
+        # Drop files that are no longer part of the validated set.
+        for stale in self.region_dir.glob("*.mca"):
+            if stale.name not in expected:
+                stale.unlink(missing_ok=True)
 
         errors: list[str] = []
+        missing: list[str] = []
         assembled = 0
-        total = 0
 
-        for f in sorted(regions.iterdir()):
-            if f.suffix != ".mca":
+        for filename in sorted(expected):
+            source = self.regions_dir / filename
+            if not source.exists():
+                missing.append(filename)
                 continue
-            total += 1
-            dest = self.region_dir / f.name
+
+            dest = self.region_dir / filename
             if dest.exists():
                 continue
             try:
-                dest.hardlink_to(f)
+                dest.hardlink_to(source)
             except OSError:
                 try:
                     import shutil
 
-                    shutil.copy2(f, dest)
+                    shutil.copy2(source, dest)
                 except Exception as e:
-                    errors.append(f"{f.name}: {e}")
+                    errors.append(f"{filename}: {e}")
                     continue
             assembled += 1
 
-        logger.info("Assembled %d/%d regions to %s", assembled, total, self.region_dir)
-        return {"assembled": assembled, "total": total, "errors": errors[:10]}
+        logger.info(
+            "Assembled %d/%d validated regions to %s (missing=%d, errors=%d)",
+            assembled,
+            len(expected),
+            self.region_dir,
+            len(missing),
+            len(errors),
+        )
+        return {
+            "assembled": assembled,
+            "total": len(expected),
+            "missing": missing[:10],
+            "errors": errors[:10],
+        }
 
     def get_progress(self) -> dict:
         """Return assembly progress: file count and total size."""
