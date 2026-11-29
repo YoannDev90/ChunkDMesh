@@ -73,6 +73,32 @@ class LoginRequest(BaseModel):
     power_score: float
 
 
+def get_admin_token() -> str | None:
+    """Return the configured admin token, if any."""
+    return os.environ.get("CHUNKDMESH_ADMIN_TOKEN") or None
+
+
+async def require_admin(authorization: str | None = Header(None)):
+    """Require the operator's admin token for mutating/export admin routes.
+
+    Client JWTs are intentionally not accepted here: every anonymous caller can
+    obtain one from /auth/login.
+    """
+    admin_token = get_admin_token()
+    if not admin_token:
+        raise HTTPException(
+            status_code=503,
+            detail="Admin token is not configured; set CHUNKDMESH_ADMIN_TOKEN",
+        )
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Missing admin token")
+
+    supplied = authorization.split(" ", 1)[1]
+    if not secrets.compare_digest(supplied, admin_token):
+        raise HTTPException(status_code=403, detail="Invalid admin token")
+    return {"role": "admin"}
+
+
 @router.post("/login")
 async def login(login_request: LoginRequest, request: Request):
     """Register client and return JWT token."""

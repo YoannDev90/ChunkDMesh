@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from p2p_server import create_torrent
-from routes.auth import verify_token
+from routes.auth import require_admin
 from s3_storage import create_storage_from_env
 from sqlalchemy import select
 from storage_manager import ChunkStorage
@@ -169,7 +169,7 @@ async def get_progress_partial(request: Request):
 
 
 @router.post("/admin/assemble")
-async def assemble_world(request: Request):
+async def assemble_world(request: Request, token_data: dict = Depends(require_admin)):
     """Trigger region assembly from flat storage to export dir."""
     config = Config()
     assembler = RegionAssembler(config.world_name, verification=config.verification)
@@ -178,7 +178,7 @@ async def assemble_world(request: Request):
 
 
 @router.post("/admin/export")
-async def export_world(request: Request, token_data: dict = Depends(verify_token)):
+async def export_world(request: Request, token_data: dict = Depends(require_admin)):
     """Create .tar.gz archive of assembled world."""
     config = Config()
     manager = ExportManager(config.world_name)
@@ -204,7 +204,7 @@ async def list_archives(request: Request):
 
 
 @router.post("/admin/torrent")
-async def create_mods_torrent(request: Request, token_data: dict = Depends(verify_token)):
+async def create_mods_torrent(request: Request, token_data: dict = Depends(require_admin)):
     """Create .torrent file for P2P mods.zip distribution."""
     zip_path = _DATA / "mods.zip"
     if not zip_path.exists():
@@ -222,7 +222,7 @@ async def create_mods_torrent(request: Request, token_data: dict = Depends(verif
 
 
 @router.get("/admin/download/{filename}")
-async def download_archive(filename: str, request: Request, token_data: dict = Depends(verify_token)):
+async def download_archive(filename: str, request: Request, token_data: dict = Depends(require_admin)):
     """Download an export archive with path traversal protection."""
     try:
         safe_name = sanitize_filename(filename)

@@ -117,14 +117,30 @@ The map viewer renders Minecraft regions to PNG tiles using a Rust bridge. Suppo
 
 ### Export
 
+Admin mutations and exports require an operator token. Set it before starting
+the server (the dashboard prompts for it the first time you click
+Assemble/Export/Torrent):
+
 ```sh
+export CHUNKDMESH_ADMIN_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+```
+
+```sh
+# Assemble validated regions
+curl -X POST http://localhost:8000/admin/assemble \
+  -H "Authorization: Bearer $CHUNKDMESH_ADMIN_TOKEN"
+
 # Export world via API
 curl -X POST http://localhost:8000/admin/export \
-  -H "Authorization: Bearer <token>"
+  -H "Authorization: Bearer $CHUNKDMESH_ADMIN_TOKEN"
 
 # Download exported archive
-curl -O http://localhost:8000/admin/download/<filename>.tar.gz
+curl -O -H "Authorization: Bearer $CHUNKDMESH_ADMIN_TOKEN" \
+  http://localhost:8000/admin/download/<filename>.tar.gz
 ```
+
+If `CHUNKDMESH_ADMIN_TOKEN` is not set, admin mutations return `503` instead of
+running unauthenticated. Client JWTs are not accepted for admin actions.
 
 ## Architecture
 
