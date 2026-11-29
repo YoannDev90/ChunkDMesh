@@ -7,7 +7,7 @@ import math
 
 from config import Config
 from db import Batch, Task, World, get_db_session
-from geometry import generate_spiral_order, is_inside_shape
+from geometry import generate_spiral_order, region_intersects_shape
 from sqlalchemy import func, select
 
 logger = logging.getLogger(__name__)
@@ -36,8 +36,7 @@ async def fill_tasks_table(config: Config):
 
         tasks_to_add = []
         for rx, rz in generate_spiral_order(radius_regions):
-            cx, cz = rx * 32, rz * 32
-            if is_inside_shape(cx, cz, shape, radius_chunks):
+            if region_intersects_shape(rx, rz, shape, radius_chunks):
                 tasks_to_add.append(Task(region_x=rx, region_z=rz))
 
             if len(tasks_to_add) >= 1000:
