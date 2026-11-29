@@ -44,7 +44,21 @@ class ChunkStorage:
                     tmp.unlink()
 
             dest = self.regions_dir / filename
-            if not dest.exists():
+            if dest.exists():
+                try:
+                    if dest.samefile(blob):
+                        return sha256, raw_size
+                except OSError:
+                    pass
+                # A retry may produce different bytes for the same region name.
+                # Replace atomically so the stored file matches the latest upload.
+                tmp_dest = dest.with_name(f".{dest.name}.tmp")
+                try:
+                    tmp_dest.hardlink_to(blob)
+                except OSError:
+                    shutil.copy2(blob, tmp_dest)
+                tmp_dest.replace(dest)
+            else:
                 try:
                     dest.hardlink_to(blob)
                 except OSError:

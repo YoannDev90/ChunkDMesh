@@ -66,61 +66,80 @@ async def get_batch(request: Request, token_data: dict = Depends(verify_token)):
     )
 
 
+def _expected_region_filename(region_x: int, region_z: int) -> str:
+    """Return the only region file a batch is allowed to upload."""
+    return f"r.{region_x}.{region_z}.mca"
+
+
 @router.post("/submit")
 async def submit_tasks(
     submit_tasks_request: SubmitTasksRequest,
     request: Request,
     token_data: dict = Depends(verify_token),
 ):
-    """Validate submitted chunk hashes against stored data."""
+    """Validate the submitted hash for the batch's expected region file."""
+    client_id = token_data.get("client_id")
+    if not client_id:
+        raise HTTPException(status_code=400, detail="Invalid token payload")
+
     batch_id = submit_tasks_request.batch_id
     chunk_hashes = submit_tasks_request.chunk_hashes
-    results = {}
+    if not chunk_hashes:
+        raise HTTPException(status_code=400, detail="No chunk hashes submitted")
+
+    async with get_db_session() as session:
+        batch_result = await session.execute(select(Batch).where(Batch.id == batch_id).limit(1))
+        batch = batch_result.scalar_one_or_none()
+        if not batch:
+            raise HTTPException(status_code=404, detail="Batch not found")
+        if batch.assigned_to != client_id:
+            raise HTTPException(status_code=403, detail="Batch is not assigned to this client")
+        if batch.status == "validated":
+            raise HTTPException(status_code=409, detail="Batch is already validated")
+        expected_filename = _expected_region_filename(batch.region_x, batch.region_z)
+        region_x, region_z = batch.region_x, batch.region_z
+
+    if set(chunk_hashes) != {expected_filename}:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Submission must contain exactly {expected_filename}",
+        )
+
+    declared_hash = chunk_hashes[expected_filename]
     storage = ChunkStorage()
 
-    for raw_filename, declared_hash in chunk_hashes.items():
-        try:
-            filename = sanitize_filename(raw_filename)
-        except ValueError as err:
-            results[raw_filename] = {"status": "invalid", "error": str(err)}
-            continue
-        cached_hash = None
-        async with get_db_session() as session:
-            v_result = await session.execute(
-                select(Validation)
-                .where(
-                    Validation.batch_id == batch_id,
-                    Validation.storage_path == filename,
-                )
-                .limit(1)
+    async with get_db_session() as session:
+        v_result = await session.execute(
+            select(Validation)
+            .where(
+                Validation.batch_id == batch_id,
+                Validation.storage_path == expected_filename,
             )
-            v = v_result.scalar_one_or_none()
-            if v:
-                cached_hash = v.file_hash
+            .order_by(Validation.id.desc())
+            .limit(1)
+        )
+        v = v_result.scalar_one_or_none()
+        actual_hash = v.file_hash if v else None
 
-        if cached_hash:
-            actual_hash = cached_hash
-        else:
-            data = storage.read_mca(filename)
-            if data is None:
-                results[filename] = {"status": "missing", "declared_hash": declared_hash}
-                continue
-            actual_hash = hashlib.sha256(data).hexdigest()
+    if actual_hash is None:
+        data = storage.read_mca(expected_filename)
+        if data is None:
+            raise HTTPException(status_code=400, detail=f"Region file {expected_filename} has not been uploaded")
+        actual_hash = hashlib.sha256(data).hexdigest()
 
-        if actual_hash == declared_hash:
-            results[filename] = {"status": "valid", "hash": actual_hash}
-        else:
-            results[filename] = {
+    if actual_hash == declared_hash:
+        results = {expected_filename: {"status": "valid", "hash": actual_hash}}
+    else:
+        results = {
+            expected_filename: {
                 "status": "mismatch",
                 "declared_hash": declared_hash,
                 "actual_hash": actual_hash,
             }
+        }
+    all_valid = actual_hash == declared_hash
 
-    valid_count = sum(1 for r in results.values() if r["status"] == "valid")
-    total_count = len(results)
-    all_valid = valid_count == total_count
-
-    logger.info("hash validation: batch=%s valid=%s/%s", batch_id, valid_count, total_count)
+    logger.info("hash validation: batch=%s valid=%s/%s", batch_id, int(all_valid), 1)
 
     async with get_db_session() as session:
         batch_result = await session.execute(select(Batch).where(Batch.id == batch_id).limit(1))
@@ -136,8 +155,9 @@ async def submit_tasks(
                 select(Batch)
                 .where(
                     Batch.id != batch_id,
-                    Batch.region_x == batch.region_x,
-                    Batch.region_z == batch.region_z,
+                    Batch.world_id == batch.world_id,
+                    Batch.region_x == region_x,
+                    Batch.region_z == region_z,
                     Batch.status == "completed",
                 )
                 .limit(1)
@@ -145,16 +165,19 @@ async def submit_tasks(
             other_batch = other_result.scalar_one_or_none()
 
             if other_batch:
-                match = True
-                for filename, info in results.items():
-                    if info["status"] != "valid":
-                        continue
-                    other_hash = storage.get_mca_hash(filename)
-                    if not other_hash or other_hash != info["hash"]:
-                        match = False
-                        break
+                other_validation = await session.execute(
+                    select(Validation)
+                    .where(
+                        Validation.batch_id == other_batch.id,
+                        Validation.storage_path == expected_filename,
+                    )
+                    .order_by(Validation.id.desc())
+                    .limit(1)
+                )
+                other_v = other_validation.scalar_one_or_none()
+                other_hash = other_v.file_hash if other_v else None
 
-                if match:
+                if other_hash and other_hash == actual_hash:
                     batch.status = "validated"
                     other_batch.status = "validated"
                     logger.info("batch validated: batch=%s other=%s", batch_id, other_batch.id)
@@ -166,27 +189,29 @@ async def submit_tasks(
                     logger.warning("redundancy mismatch: batch=%s other=%s", batch_id, other_batch.id)
 
         await session.commit()
+        final_status = batch.status
 
     if all_valid:
         s3 = create_storage_from_env()
         if s3:
             try:
-                s3.upload_batch(storage.regions_dir, batch_id)
-                logger.info("batch uploaded to S3: batch=%s", batch_id)
+                region_path = storage.get_mca_path(expected_filename)
+                if region_path:
+                    s3.upload_file(region_path, f"batches/{batch_id}/{expected_filename}")
+                    logger.info("batch uploaded to S3: batch=%s", batch_id)
             except Exception as e:
                 logger.error("S3 upload failed: batch=%s error=%s", batch_id, e)
 
-    return JSONResponse({"status": batch.status, "batch_id": batch_id, "results": results})
+    return JSONResponse({"status": final_status, "batch_id": batch_id, "results": results})
 
 
 @router.put("/upload/{batch_id}")
 async def upload_chunks(batch_id: int, request: Request, token_data: dict = Depends(verify_token)):
-    """Receive zstd-compressed .mca chunk data from client."""
+    """Receive zstd-compressed .mca chunk data from the batch's assigned client."""
     client_id = token_data.get("client_id")
     if not client_id:
         raise HTTPException(status_code=400, detail="Invalid token payload")
-    chunk_data = await request.body()
-    decompressed_data = _safe_decompress(chunk_data, max_decompressed=1024 * 1024 * 1024)
+
     raw_filename = request.headers.get("X-Filename", "r.0.0.mca")
     try:
         filename = sanitize_filename(raw_filename)
@@ -195,6 +220,26 @@ async def upload_chunks(batch_id: int, request: Request, token_data: dict = Depe
 
     if not filename.endswith(".mca"):
         raise HTTPException(status_code=400, detail="Only .mca files accepted")
+
+    async with get_db_session() as session:
+        batch_result = await session.execute(select(Batch).where(Batch.id == batch_id).limit(1))
+        batch = batch_result.scalar_one_or_none()
+        if not batch:
+            raise HTTPException(status_code=404, detail="Batch not found")
+        if batch.assigned_to != client_id:
+            raise HTTPException(status_code=403, detail="Batch is not assigned to this client")
+        if batch.status in ("completed", "validated"):
+            raise HTTPException(status_code=409, detail=f"Batch is already {batch.status}")
+        expected_filename = _expected_region_filename(batch.region_x, batch.region_z)
+
+    if filename != expected_filename:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Batch {batch_id} expects {expected_filename}, got {filename}",
+        )
+
+    chunk_data = await request.body()
+    decompressed_data = _safe_decompress(chunk_data, max_decompressed=1024 * 1024 * 1024)
 
     storage = ChunkStorage()
     sha256_hash, raw_size = storage.write_mca(filename, decompressed_data)
@@ -218,7 +263,7 @@ async def upload_chunks(batch_id: int, request: Request, token_data: dict = Depe
 
         batch_result = await session.execute(select(Batch).where(Batch.id == batch_id).limit(1))
         batch = batch_result.scalar_one_or_none()
-        if batch and batch.status == "assigned":
+        if batch and batch.status in ("assigned", "hash_error"):
             batch.status = "working"
         await session.commit()
 
