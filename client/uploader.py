@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import hashlib
 import json
 import struct
@@ -16,6 +18,17 @@ class RegionUploader:
         self.server_url = server_url.rstrip("/")
         self.token = token
         self.headers = {"Authorization": f"Bearer {token}"}
+        self._client = httpx.Client(follow_redirects=True, timeout=120)
+
+    def close(self) -> None:
+        """Close the shared HTTP connection pool."""
+        self._client.close()
+
+    def __enter__(self) -> RegionUploader:
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.close()
 
     def collect_mca_files(self, region_dir: Path) -> list[Path]:
         """List .mca files in region directory.
@@ -67,18 +80,18 @@ class RegionUploader:
         raw = mca_path.read_bytes()
         compressed = self.compress_zstd(raw)
 
-        with httpx.Client(follow_redirects=True, timeout=120) as client:
-            resp = client.put(
-                f"{self.server_url}/tasks/upload/{batch_id}",
-                content=compressed,
-                headers={
-                    **self.headers,
-                    "Content-Type": "application/octet-stream",
-                    "X-Filename": mca_path.name,
-                },
-            )
-            resp.raise_for_status()
-            return resp.json()
+        resp = self._client.put(
+            f"{self.server_url}/tasks/upload/{batch_id}",
+            content=compressed,
+            headers={
+                **self.headers,
+                "Content-Type": "application/octet-stream",
+                "X-Filename": mca_path.name,
+            },
+            timeout=120,
+        )
+        resp.raise_for_status()
+        return resp.json()
 
     def submit_hashes(self, batch_id: int, chunk_hashes: dict[str, str]) -> dict:
         """Submit file hashes to server for batch completion.
@@ -89,14 +102,14 @@ class RegionUploader:
 
         Returns: Server response dict.
         """
-        with httpx.Client(follow_redirects=True, timeout=30) as client:
-            resp = client.post(
-                f"{self.server_url}/tasks/submit",
-                json={"batch_id": batch_id, "chunk_hashes": chunk_hashes},
-                headers=self.headers,
-            )
-            resp.raise_for_status()
-            return resp.json()
+        resp = self._client.post(
+            f"{self.server_url}/tasks/submit",
+            json={"batch_id": batch_id, "chunk_hashes": chunk_hashes},
+            headers=self.headers,
+            timeout=30,
+        )
+        resp.raise_for_status()
+        return resp.json()
 
     @staticmethod
     def _make_binary_payload(tiles: list[tuple[int, int, bytes]]) -> bytes:
@@ -112,14 +125,14 @@ class RegionUploader:
         payload = self._make_binary_payload(tiles)
         compressed = self.compress_zstd(payload)
 
-        with httpx.Client(follow_redirects=True, timeout=120) as client:
-            resp = client.put(
-                f"{self.server_url}/tiles/upload/batch",
-                content=compressed,
-                headers={**self.headers, "Content-Type": "application/octet-stream"},
-            )
-            resp.raise_for_status()
-            return resp.json()
+        resp = self._client.put(
+            f"{self.server_url}/tiles/upload/batch",
+            content=compressed,
+            headers={**self.headers, "Content-Type": "application/octet-stream"},
+            timeout=120,
+        )
+        resp.raise_for_status()
+        return resp.json()
 
     def upload_tiles_batch(self, tile_paths: dict[str, Path], output_dir: Path) -> dict:
         """Upload multiple PNG tiles in batches of 50."""
@@ -160,19 +173,27 @@ class RegionUploader:
 
     def upload_hover_data(self, chunk_x: int, chunk_z: int, terrain: dict) -> dict:
         """Upload hover/terrain JSON data for a chunk."""
-        payload = json.dumps(terrain)
+        return self.upload_hover_batch({(chunk_x, chunk_z): terrain})
 
-        with httpx.Client(follow_redirects=True, timeout=10) as client:
-            resp = client.put(
-                f"{self.server_url}/tiles/hover/{chunk_x}/{chunk_z}",
-                content=payload,
-                headers={
-                    **self.headers,
-                    "Content-Type": "application/json",
-                },
-            )
-            resp.raise_for_status()
-            return resp.json()
+    def upload_hover_batch(self, hover_data: dict[tuple[int, int], dict]) -> dict:
+        """Upload hover data for many chunks in one request."""
+        payload = [
+            {"chunk_x": chunk_x, "chunk_z": chunk_z, "terrain": terrain}
+            for (chunk_x, chunk_z), terrain in hover_data.items()
+        ]
+        compressed = self.compress_zstd(json.dumps(payload, separators=(",", ":")).encode())
+
+        resp = self._client.put(
+            f"{self.server_url}/tiles/hover/batch",
+            content=compressed,
+            headers={
+                **self.headers,
+                "Content-Type": "application/octet-stream",
+            },
+            timeout=120,
+        )
+        resp.raise_for_status()
+        return resp.json()
 
     def upload_batch(
         self,

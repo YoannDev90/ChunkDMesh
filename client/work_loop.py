@@ -380,7 +380,7 @@ def _generate_tiles(tiler, uploader, region_dir, rx, rz, region_label, log_fn):
             log_fn("⚠️", f"  {err}")
 
     # Upload hover/terrain data if available
-    uploaded_hover = 0
+    hover_payload: dict[tuple[int, int], dict] = {}
     for stem in tile_paths:
         json_path = tile_dir / f"{stem}.json"
         terrain = tiler.parse_terrain_json(json_path)
@@ -388,11 +388,16 @@ def _generate_tiles(tiler, uploader, region_dir, rx, rz, region_label, log_fn):
             parts = stem.split("_")
             if len(parts) == 3:
                 try:
-                    chunk_x = int(parts[1])
-                    chunk_z = int(parts[2])
-                    uploader.upload_hover_data(chunk_x, chunk_z, terrain)
-                    uploaded_hover += 1
-                except Exception:
-                    pass
+                    hover_payload[(int(parts[1]), int(parts[2]))] = terrain
+                except ValueError:
+                    continue
+
+    uploaded_hover = 0
+    if hover_payload:
+        try:
+            result = uploader.upload_hover_batch(hover_payload)
+            uploaded_hover = int(result.get("count", len(hover_payload)))
+        except Exception as exc:
+            log_fn("⚠️", f"Hover upload failed: {exc}")
     if uploaded_hover:
         log_fn("🗺️ ", f"Uploaded {uploaded_hover} hover data files")

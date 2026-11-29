@@ -232,6 +232,7 @@ def main(bg: bool = False, compile_mcmap: bool = False):
     )
 
     # ── Cleanup ─────────────────────────────────────────────
+    uploader.close()
     heartbeat_stop.set()
     lifecycle.stop()
     log("🛑", "Server stopped")
