@@ -53,11 +53,14 @@ def main(
 
     heartbeat_stop = threading.Event()
     heartbeat_thread: threading.Thread | None = None
+    asset_mgr = None
 
     def _stop_heartbeat():
         heartbeat_stop.set()
         if heartbeat_thread is not None:
             heartbeat_thread.join(timeout=1)
+        if asset_mgr is not None:
+            asset_mgr.close()
 
     if not bg:
         import threading as _t

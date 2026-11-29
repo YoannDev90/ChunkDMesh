@@ -1,7 +1,9 @@
 """Tests for client-side mod archive extraction."""
 
 import zipfile
+from pathlib import Path
 
+import httpx
 import pytest
 from asset_manager import AssetManager
 
@@ -57,7 +59,7 @@ def test_p2p_download_is_used_when_available(tmp_path):
     assert manager.download_mods() == manager.work_dir / "mods.zip"
 
 
-def test_p2p_failure_falls_back_to_http(tmp_path):
+def test_p2p_failure_falls_back_to_http_and_seeds(tmp_path):
     manager = AssetManager("http://server", "token", work_dir=tmp_path / "work", use_p2p=True)
     called = []
 
@@ -70,6 +72,43 @@ def test_p2p_failure_falls_back_to_http(tmp_path):
 
     manager._download_mods_p2p = fail_p2p
     manager._download_mods_http = fake_http
+    manager._start_seeding = lambda: called.append("seed")
 
     assert manager.download_mods() == manager.work_dir / "mods.zip"
-    assert called == [manager.work_dir / "mods.zip"]
+    assert called == [manager.work_dir / "mods.zip", "seed"]
+
+
+def test_p2p_success_keeps_seeder_until_close(tmp_path, monkeypatch):
+    import p2p
+
+    class FakeSeeder:
+        instances = []
+
+        def __init__(self, save_path):
+            self.save_path = save_path
+            self.shutdown_called = False
+            self.__class__.instances.append(self)
+
+        def add_torrent(self, torrent_path):
+            (Path(self.save_path) / "mods.zip").write_bytes(b"p2p-mods")
+            return "mods.zip"
+
+        def wait_for_completion(self, name, timeout):
+            return True
+
+        def shutdown(self):
+            self.shutdown_called = True
+
+    monkeypatch.setattr(p2p, "TorrentSeeder", FakeSeeder)
+    manager = AssetManager("http://server", "token", work_dir=tmp_path / "work", use_p2p=True)
+    manager._get = lambda path: httpx.Response(200, content=b"torrent")
+
+    path = manager._download_mods_p2p()
+
+    assert path == manager.work_dir / "mods.zip"
+    seeder = FakeSeeder.instances[0]
+    assert manager._seeder is seeder
+    assert seeder.shutdown_called is False
+    manager.close()
+    assert seeder.shutdown_called is True
+    assert manager._seeder is None

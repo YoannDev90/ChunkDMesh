@@ -58,12 +58,27 @@ _LOADER_CONFIGS = {
 class AssetManager:
     """Manages server assets: mods, config, server JAR, RCON password."""
 
-    def __init__(self, server_url: str, token: str, work_dir: Path = WORK_DIR, use_p2p: bool = False):
+    def __init__(
+        self,
+        server_url: str,
+        token: str,
+        work_dir: Path = WORK_DIR,
+        use_p2p: bool = False,
+        p2p_timeout: float = 30.0,
+    ):
         self.server_url = server_url.rstrip("/")
         self.token = token
         self.work_dir = work_dir
         self.headers = {"Authorization": f"Bearer {token}"}
         self.use_p2p = use_p2p
+        self.p2p_timeout = p2p_timeout
+        self._seeder = None
+
+    def close(self) -> None:
+        """Stop the P2P seeder, if one is running."""
+        if self._seeder is not None:
+            self._seeder.shutdown()
+            self._seeder = None
 
     def _get(self, path: str) -> httpx.Response:
         """Send authenticated GET request to server.
@@ -109,10 +124,16 @@ class AssetManager:
         if not zip_path.exists():
             self._download_mods_http(zip_path)
             print(f"Downloaded to {zip_path}")
+            if self.use_p2p:
+                try:
+                    self._start_seeding()
+                except Exception as err:
+                    print(f"Could not start P2P seeding ({err})")
 
         if expected_hash:
             if not self._verify_hash(zip_path, expected_hash):
                 zip_path.unlink()
+                self.close()
                 raise ValueError("Hash mismatch for mods.zip")
             print("Hash verified")
 
@@ -134,6 +155,7 @@ class AssetManager:
         """Download mods.zip through the server-provided torrent."""
         from p2p import TorrentSeeder
 
+        self.work_dir.mkdir(parents=True, exist_ok=True)
         torrent_path = self.work_dir / "mods.torrent"
         resp = self._get("/assets/mods.torrent")
         torrent_path.write_bytes(resp.content)
@@ -141,14 +163,31 @@ class AssetManager:
         seeder = TorrentSeeder(save_path=self.work_dir)
         try:
             name = seeder.add_torrent(torrent_path)
-            if not seeder.wait_for_completion(name, timeout=300):
+            if not seeder.wait_for_completion(name, timeout=self.p2p_timeout):
                 raise TimeoutError("P2P mods download timed out")
             downloaded = self.work_dir / name
             if not downloaded.exists():
                 raise FileNotFoundError(f"P2P download did not produce {name}")
-            return downloaded
-        finally:
+        except Exception:
             seeder.shutdown()
+            raise
+        self._seeder = seeder
+        return downloaded
+
+    def _start_seeding(self) -> None:
+        """Seed an already-downloaded mods.zip so later clients can use P2P."""
+        torrent_path = self.work_dir / "mods.torrent"
+        if not torrent_path.exists():
+            return
+        from p2p import TorrentSeeder
+
+        seeder = TorrentSeeder(save_path=self.work_dir)
+        try:
+            seeder.add_torrent(torrent_path)
+        except Exception:
+            seeder.shutdown()
+            raise
+        self._seeder = seeder
 
     def download_config(self) -> dict:
         """Download and save config.json from server."""
