@@ -203,12 +203,16 @@ fn main() {
         use rayon::prelude::*;
         let errors: Vec<String> = chunks.par_iter().filter_map(|c| {
             let out = render_chunk(c, &config, &block_palette, &biome_palette, &biome_tint_blocks, &block_categories);
-            let pn = args.output_dir.join(format!("chunk_{}_{}.png", c.chunk_x, c.chunk_z));
-            if let Err(e) = std::fs::write(&pn, &out.png_data) {
-                Some(format!("Failed to write {}: {}", pn.display(), e))
-            } else {
-                None
+            let png_path = args.output_dir.join(format!("chunk_{}_{}.png", c.chunk_x, c.chunk_z));
+            let json_path = args.output_dir.join(format!("chunk_{}_{}.json", c.chunk_x, c.chunk_z));
+            let mut write_errors = Vec::new();
+            if let Err(e) = std::fs::write(&png_path, &out.png_data) {
+                write_errors.push(format!("Failed to write {}: {}", png_path.display(), e));
             }
+            if let Err(e) = std::fs::write(&json_path, &out.terrain_json) {
+                write_errors.push(format!("Failed to write {}: {}", json_path.display(), e));
+            }
+            if write_errors.is_empty() { None } else { Some(write_errors.join("; ")) }
         }).collect();
         if !errors.is_empty() {
             eprintln!("{} chunk write(s) failed:", errors.len());
