@@ -106,6 +106,8 @@ async def submit_tasks(
         )
 
     declared_hash = chunk_hashes[expected_filename]
+    if not declared_hash or not declared_hash.strip():
+        raise HTTPException(status_code=400, detail="Empty hash submitted")
     storage = ChunkStorage()
 
     async with get_db_session() as session:

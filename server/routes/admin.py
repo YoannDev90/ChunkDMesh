@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 
 from assembler import RegionAssembler
@@ -27,6 +28,20 @@ ROOT = _SRV.parent
 
 router = APIRouter(tags=["admin"])
 templates = Jinja2Templates(directory=str(_SRV / "templates"))
+
+
+def _client_version() -> str:
+    """Return the packaged client version, falling back to the project version."""
+    version_file = ROOT / "client" / ".version"
+    if version_file.exists():
+        return version_file.read_text().strip()
+
+    pyproject = ROOT / "pyproject.toml"
+    if pyproject.exists():
+        match = re.search(r'^version\s*=\s*"([^"]+)"', pyproject.read_text(), re.MULTILINE)
+        if match:
+            return match.group(1)
+    return "0.0.0"
 
 
 @router.get("/admin", response_class=HTMLResponse)
@@ -237,6 +252,12 @@ async def download_archive(filename: str, request: Request, token_data: dict = D
     if not archive_path.exists():
         raise HTTPException(status_code=404, detail="Archive not found")
     return FileResponse(archive_path, media_type="application/gzip", filename=safe_name)
+
+
+@router.get("/client/version")
+async def client_version():
+    """Return the packaged client version for update checks."""
+    return JSONResponse({"version": _client_version()})
 
 
 @router.get("/client/download")

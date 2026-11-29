@@ -2,6 +2,7 @@ import hashlib
 import logging
 import shutil
 import threading
+import uuid
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -52,12 +53,15 @@ class ChunkStorage:
                     pass
                 # A retry may produce different bytes for the same region name.
                 # Replace atomically so the stored file matches the latest upload.
-                tmp_dest = dest.with_name(f".{dest.name}.tmp")
+                tmp_dest = dest.with_name(f".{dest.name}.{uuid.uuid4().hex}.tmp")
                 try:
-                    tmp_dest.hardlink_to(blob)
-                except OSError:
-                    shutil.copy2(blob, tmp_dest)
-                tmp_dest.replace(dest)
+                    try:
+                        tmp_dest.hardlink_to(blob)
+                    except OSError:
+                        shutil.copy2(blob, tmp_dest)
+                    tmp_dest.replace(dest)
+                finally:
+                    tmp_dest.unlink(missing_ok=True)
             else:
                 try:
                     dest.hardlink_to(blob)

@@ -45,6 +45,13 @@ class TestRootEndpoint:
         assert resp.json()["project"] == "ChunkDMesh"
 
 
+class TestClientVersion:
+    def test_version_is_reported(self, client):
+        resp = client.get("/client/version")
+        assert resp.status_code == 200
+        assert resp.json()["version"]
+
+
 class TestPathTraversal:
     def test_download_rejects_traversal(self, client, monkeypatch):
         monkeypatch.setenv("CHUNKDMESH_ADMIN_TOKEN", "test-admin")
