@@ -24,19 +24,11 @@ router = APIRouter(prefix="/tiles", tags=["tiles"])
 _ZSTD_MAX_RATIO = 16
 
 
-def _tile_cache_dir() -> Path:
-    """Return the map tile cache directory, creating it if needed."""
-    cache_dir = _DATA / ".map_cache"
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    return cache_dir
-
-
-def _write_hover(cache_dir: Path, chunk_x, chunk_z, terrain) -> bool:
+def _write_hover(cache, chunk_x, chunk_z, terrain) -> bool:
     """Write one validated hover payload; return whether it was accepted."""
     if not isinstance(chunk_x, int) or not isinstance(chunk_z, int) or not isinstance(terrain, dict):
         return False
-    path = cache_dir / f"hover_{chunk_x}_{chunk_z}.json"
-    path.write_text(json.dumps(terrain, separators=(",", ":")))
+    cache.set_hover_data(chunk_x, chunk_z, terrain)
     return True
 
 
@@ -109,15 +101,13 @@ async def upload_tile(request: Request, token_data: dict = Depends(verify_token)
     body = await request.body()
     png_data = _safe_decompress(body, max_decompressed=10 * 1024 * 1024)
 
-    # Store in tile cache
-    cache_dir = _tile_cache_dir()
+    # Store through the shared cache so disk and memory stay consistent
+    from routes.map import _init_map_generator, invalidate_overview
 
-    tile_path = cache_dir / f"z5_x{chunk_x}_z{chunk_z}.png"
-    tile_path.write_bytes(png_data)
+    cache = _init_map_generator()["cache"]
+    cache.set_tile_png(chunk_x, chunk_z, png_data)
 
     # Invalidate overview so it gets rebuilt with new tiles
-    from routes.map import invalidate_overview
-
     invalidate_overview()
 
     logger.info("Tile uploaded: chunk_%d_%d (%d bytes)", chunk_x, chunk_z, len(png_data))
@@ -137,7 +127,9 @@ async def upload_tiles_batch(request: Request, token_data: dict = Depends(verify
     body = await request.body()
     data = _safe_decompress(body, max_decompressed=500 * 1024 * 1024)
 
-    cache_dir = _tile_cache_dir()
+    from routes.map import _init_map_generator, invalidate_overview
+
+    cache = _init_map_generator()["cache"]
 
     offset = 0
     count = 0
@@ -151,13 +143,10 @@ async def upload_tiles_batch(request: Request, token_data: dict = Depends(verify
         png_data = data[offset : offset + size]
         offset += size
 
-        tile_path = cache_dir / f"z5_x{chunk_x}_z{chunk_z}.png"
-        tile_path.write_bytes(png_data)
+        cache.set_tile_png(chunk_x, chunk_z, png_data)
         count += 1
 
     # Invalidate overview once for the whole batch
-    from routes.map import invalidate_overview
-
     invalidate_overview()
 
     logger.info("Batch upload: %d tiles (%d bytes compressed)", count, len(body))
@@ -173,8 +162,10 @@ async def upload_hover(chunk_x: int, chunk_z: int, request: Request, token_data:
     except json.JSONDecodeError as err:
         raise HTTPException(status_code=400, detail="Invalid JSON") from err
 
-    cache_dir = _tile_cache_dir()
-    if not _write_hover(cache_dir, chunk_x, chunk_z, terrain):
+    from routes.map import _init_map_generator
+
+    cache = _init_map_generator()["cache"]
+    if not _write_hover(cache, chunk_x, chunk_z, terrain):
         raise HTTPException(status_code=400, detail="Invalid hover payload")
 
     logger.info("Hover data uploaded: chunk_%d_%d", chunk_x, chunk_z)
@@ -196,12 +187,14 @@ async def upload_hover_batch(request: Request, token_data: dict = Depends(verify
     if not isinstance(items, list):
         raise HTTPException(status_code=400, detail="Expected a JSON list")
 
-    cache_dir = _tile_cache_dir()
+    from routes.map import _init_map_generator
+
+    cache = _init_map_generator()["cache"]
     count = 0
     for item in items:
         if not isinstance(item, dict):
             continue
-        if _write_hover(cache_dir, item.get("chunk_x"), item.get("chunk_z"), item.get("terrain")):
+        if _write_hover(cache, item.get("chunk_x"), item.get("chunk_z"), item.get("terrain")):
             count += 1
 
     logger.info("Batch hover upload: %d chunks (%d bytes compressed)", count, len(body))
