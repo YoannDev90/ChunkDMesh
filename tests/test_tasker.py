@@ -35,9 +35,11 @@ async def clean_db():
     yield
 
 
-async def _create_clients(count: int) -> list[int]:
+async def _create_clients(count: int, power_score=None, benchmark_score=None) -> list[int]:
     async with get_db_session() as session:
-        clients = [Client(token=f"client-{i}") for i in range(count)]
+        clients = [
+            Client(token=f"client-{i}", power_score=power_score, benchmark_score=benchmark_score) for i in range(count)
+        ]
         session.add_all(clients)
         await session.commit()
         return [c.id for c in clients]
@@ -174,3 +176,38 @@ async def test_tasks_are_scoped_per_world(monkeypatch):
         batch = (await session.execute(select(Batch))).scalar_one()
     assert batch.world_id == worlds["other-world"]
     assert region[0][0] == 0
+
+
+def test_active_batch_limit_uses_scores():
+    assert tasker.active_batch_limit(None, None) == 1
+    assert tasker.active_batch_limit(10.0, None) == 2
+    assert tasker.active_batch_limit(100.0, None) == 3
+    assert tasker.active_batch_limit(0.0, 10.0) == 2
+    assert tasker.active_batch_limit(0.0, 100.0) == 3
+
+
+async def test_high_benchmark_client_can_hold_two_batches(monkeypatch):
+    monkeypatch.setattr(tasker, "Config", lambda *a, **k: FakeConfig())
+    await _create_tasks([(0, 0), (1, 0)])
+    (client_id,) = await _create_clients(1, benchmark_score=25.0)
+
+    first, _ = await tasker.attribute_tasks_to_client(client_id)
+    second, _ = await tasker.attribute_tasks_to_client(client_id)
+
+    assert first != second
+    async with get_db_session() as session:
+        batches = (await session.execute(select(Batch).where(Batch.assigned_to == client_id))).scalars().all()
+    assert len(batches) == 2
+
+
+async def test_high_power_client_can_hold_two_batches(monkeypatch):
+    monkeypatch.setattr(tasker, "Config", lambda *a, **k: FakeConfig())
+    await _create_tasks([(0, 0), (1, 0)])
+    (client_id,) = await _create_clients(1, power_score=10.0)
+
+    await tasker.attribute_tasks_to_client(client_id)
+    await tasker.attribute_tasks_to_client(client_id)
+
+    async with get_db_session() as session:
+        batches = (await session.execute(select(Batch).where(Batch.assigned_to == client_id))).scalars().all()
+    assert len(batches) == 2

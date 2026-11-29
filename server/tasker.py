@@ -8,7 +8,7 @@ import math
 import random
 
 from config import Config
-from db import Batch, Task, World, get_db_session
+from db import Batch, Client, Task, World, get_db_session
 from geometry import generate_spiral_order, region_intersects_shape
 from sqlalchemy import func, insert, literal, select
 from sqlalchemy.exc import IntegrityError
@@ -16,9 +16,31 @@ from sqlalchemy.exc import IntegrityError
 logger = logging.getLogger(__name__)
 
 MAX_ASSIGNMENTS = 2
-MAX_ACTIVE_BATCHES_PER_CLIENT = 1
+MAX_ACTIVE_BATCHES_PER_CLIENT = 3
+DEFAULT_ACTIVE_BATCHES_PER_CLIENT = 1
+POWER_SCORE_BATCH_THRESHOLD = 8.0
+BENCHMARK_SCORE_BATCH_THRESHOLD = 5.0
 CLAIM_ATTEMPTS = 20
 REGION_SIZE_BLOCKS = 512
+
+
+def active_batch_limit(power_score: float | None, benchmark_score: float | None) -> int:
+    """Return how many active batches a client may hold.
+
+    Benchmark throughput is preferred when available; power score is the
+    fallback for clients that have not run the generation benchmark.
+    """
+    benchmark = benchmark_score or 0.0
+    power = power_score or 0.0
+    if benchmark >= BENCHMARK_SCORE_BATCH_THRESHOLD * 4:
+        return MAX_ACTIVE_BATCHES_PER_CLIENT
+    if benchmark >= BENCHMARK_SCORE_BATCH_THRESHOLD:
+        return 2
+    if power >= POWER_SCORE_BATCH_THRESHOLD * 4:
+        return MAX_ACTIVE_BATCHES_PER_CLIENT
+    if power >= POWER_SCORE_BATCH_THRESHOLD:
+        return 2
+    return DEFAULT_ACTIVE_BATCHES_PER_CLIENT
 
 
 def _center_region(config) -> tuple[int, int]:
@@ -90,6 +112,11 @@ async def _claim_task(client_id: int, config, max_assign: int):
     """Atomically insert one batch for the nearest available region."""
     async with get_db_session() as session:
         world = await _get_or_create_world(session, config)
+        client_result = await session.execute(select(Client).where(Client.id == client_id).limit(1))
+        client = client_result.scalar_one_or_none()
+        if client is None:
+            raise ValueError("Client not found")
+        active_limit = active_batch_limit(client.power_score, client.benchmark_score)
 
         count_subq = (
             select(func.count(Batch.id))
@@ -146,7 +173,7 @@ async def _claim_task(client_id: int, config, max_assign: int):
             .where(
                 Task.world_id == world.id,
                 count_subq < max_assign,
-                client_active_subq < MAX_ACTIVE_BATCHES_PER_CLIENT,
+                client_active_subq < active_limit,
                 failed_subq == 0,
             )
             .order_by(Task.id)
