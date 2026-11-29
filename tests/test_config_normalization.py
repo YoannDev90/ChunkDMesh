@@ -86,3 +86,14 @@ def test_whitespace_versions_are_unconfigured(tmp_path):
         chunky_version=" ",
     )
     assert Config(str(path)).is_unconfigured()
+
+
+def test_partial_versions_are_unconfigured(tmp_path):
+    path = _write_config(
+        tmp_path,
+        minecraft_version="1.20.4",
+        minecraft_loader="",
+        loader_version="",
+        chunky_version="",
+    )
+    assert Config(str(path)).is_unconfigured()

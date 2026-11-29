@@ -143,7 +143,7 @@ class Config:
         that must be filled in (version/loader/chunky). A config is considered
         unconfigured until all four are provided.
         """
-        return not any([self.minecraft_version, self.minecraft_loader, self.loader_version, self.chunky_version])
+        return not all([self.minecraft_version, self.minecraft_loader, self.loader_version, self.chunky_version])
 
     @staticmethod
     def _clean_str(value) -> str | None:
