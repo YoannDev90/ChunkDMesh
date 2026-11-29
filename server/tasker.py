@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
+import random
 
 from config import Config
 from db import Batch, Task, World, get_db_session
@@ -14,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 logger = logging.getLogger(__name__)
 
 MAX_ASSIGNMENTS = 2
-CLAIM_ATTEMPTS = 5
+CLAIM_ATTEMPTS = 20
 
 
 async def fill_tasks_table(config: Config):
@@ -135,13 +137,16 @@ async def attribute_tasks_to_client(client_id: int):
     for attempt in range(1, CLAIM_ATTEMPTS + 1):
         try:
             batch_id, region_coords = await _claim_task(client_id, config, max_assign)
-        except IntegrityError:
+        except IntegrityError as exc:
+            if "UNIQUE constraint failed" not in str(exc.orig):
+                raise
             logger.info(
                 "Task claim raced for client %s, retrying (%d/%d)",
                 client_id,
                 attempt,
                 CLAIM_ATTEMPTS,
             )
+            await asyncio.sleep(random.uniform(0.005, 0.02) * attempt)
             continue
 
         logger.info("Attributed %s to client %s (attempt %d)", region_coords, client_id, attempt)
