@@ -113,7 +113,7 @@ class MCLifecycle:
         self._mc_log_pos = mc_log_path.stat().st_size if mc_log_path.exists() else 0
         self._mc_log_stop.clear()
 
-        self.asset_mgr.write_server_properties()
+        self.asset_mgr.write_server_properties(seed=self.seed)
         from instance_runner import MCServer
 
         self.server = MCServer(
