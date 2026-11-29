@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import secrets
 import string
 from pathlib import Path, PurePosixPath
@@ -15,6 +16,7 @@ HEARTBEAT_INTERVAL_SECONDS = 15
 HEARTBEAT_TIMEOUT_SECONDS = 60
 MAX_TASK_RETRIES = 3
 LOGIN_RATE_LIMIT_PER_MINUTE = 10
+MAX_STORAGE_MB = int(os.environ.get("CHUNKMESH_MAX_STORAGE_MB", "0"))
 TILE_CACHE_MAX_SIZE = 500
 RECENT_REQUESTS_MAX = 50
 

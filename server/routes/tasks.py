@@ -13,7 +13,7 @@ from pathlib import Path
 import zstd
 from anyio import open_file, to_thread
 from config import Config
-from constants import MAX_TASK_RETRIES, sanitize_filename
+from constants import MAX_STORAGE_MB, MAX_TASK_RETRIES, sanitize_filename
 from db import Batch, Validation, get_db_session
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -32,6 +32,12 @@ _ZSTD_MAX_RATIO = 16
 _MAX_UPLOAD_BYTES = 1024 * 1024 * 1024
 _MAX_METADATA_BYTES = 512 * 1024 * 1024
 _MAX_METADATA_UNPACKED_BYTES = 2 * 1024 * 1024 * 1024
+
+
+def _enforce_storage_quota(storage: ChunkStorage) -> None:
+    """Reject uploads when the configured region-storage quota is reached."""
+    if MAX_STORAGE_MB > 0 and storage.total_size_mb() >= MAX_STORAGE_MB:
+        raise HTTPException(status_code=507, detail="Region storage quota exceeded")
 
 
 async def _stream_to_storage(request: Request, storage: ChunkStorage, filename: str) -> tuple[str, int, int]:
@@ -360,6 +366,7 @@ async def upload_chunks(batch_id: int, request: Request, token_data: dict = Depe
         )
 
     storage = ChunkStorage()
+    _enforce_storage_quota(storage)
     if request.headers.get("X-Content-Encoding", "").lower() == "identity":
         sha256_hash, raw_size, compressed_size = await _stream_to_storage(request, storage, filename)
     else:

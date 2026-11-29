@@ -52,3 +52,29 @@ class TestChunkStorage:
         regions = storage.list_regions()
         assert "r.0.0.mca" in regions
         assert "r.1.0.mca" in regions
+
+
+def test_storage_quota_rejects_when_full(monkeypatch):
+    import pytest
+    from fastapi import HTTPException
+    from routes import tasks
+
+    class FullStorage:
+        def total_size_mb(self):
+            return 10.0
+
+    monkeypatch.setattr(tasks, "MAX_STORAGE_MB", 5)
+    with pytest.raises(HTTPException) as exc:
+        tasks._enforce_storage_quota(FullStorage())
+    assert exc.value.status_code == 507
+
+
+def test_storage_quota_is_disabled_by_default(monkeypatch):
+    from routes import tasks
+
+    class FullStorage:
+        def total_size_mb(self):
+            return 10.0
+
+    monkeypatch.setattr(tasks, "MAX_STORAGE_MB", 0)
+    tasks._enforce_storage_quota(FullStorage())
