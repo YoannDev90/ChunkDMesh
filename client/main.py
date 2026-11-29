@@ -35,7 +35,13 @@ from monitor import export_otel_console, monitor, sample_system  # noqa: E402
 HEARTBEAT_INTERVAL = 15
 
 
-def main(bg: bool = False, compile_mcmap: bool = False, auto_update: bool = False, p2p: bool = False):
+def main(
+    bg: bool = False,
+    compile_mcmap: bool = False,
+    auto_update: bool = False,
+    p2p: bool = False,
+    benchmark: bool = False,
+):
     """Entry point for ChunkDMesh client. Connects to server, provisions MC, runs work loop."""
     from mc_lifecycle import MCLifecycle
     from provisioner import Provisioner
@@ -163,6 +169,25 @@ def main(bg: bool = False, compile_mcmap: bool = False, auto_update: bool = Fals
     # Set up mcmap binary (compile from source or download pre-built)
     log("🗺️ ", "Setting up mcmap...")
     provisioner.setup_mcmap(work_dir, auto_compile=compile_mcmap)
+
+    if benchmark:
+        log("📊", "Running generation benchmark...")
+        try:
+            from benchmark import BenchmarkRunner
+
+            runner = BenchmarkRunner(SERVER_URL, token)
+            result = runner.run(
+                str(java_bin),
+                str(jar_path),
+                str(server_dir),
+                radius=2,
+                dimension=dimension,
+                seed=int(seed or 0),
+            )
+            runner.submit(result)
+            log("📊", f"Benchmark: {result['chunks_per_second']} chunks/s")
+        except Exception as e:
+            log("⚠️ ", f"Benchmark failed: {e}")
 
     # ── MC lifecycle ────────────────────────────────────────
     lifecycle = MCLifecycle(server_dir, java_bin, jar_path, asset_mgr, seed, mc_version, log_fn=log)
@@ -303,5 +328,12 @@ if __name__ == "__main__":
     parser.add_argument("--compile-mcmap", action="store_true", help="Compile mcmap from source instead of downloading")
     parser.add_argument("--auto-update", action="store_true", help="Apply available client updates at startup")
     parser.add_argument("--p2p", action="store_true", help="Try torrent download for mods.zip before HTTP")
+    parser.add_argument("--benchmark", action="store_true", help="Run and submit a generation benchmark at startup")
     args = parser.parse_args()
-    main(bg=args.bg, compile_mcmap=args.compile_mcmap, auto_update=args.auto_update, p2p=args.p2p)
+    main(
+        bg=args.bg,
+        compile_mcmap=args.compile_mcmap,
+        auto_update=args.auto_update,
+        p2p=args.p2p,
+        benchmark=args.benchmark,
+    )
