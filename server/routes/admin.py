@@ -52,7 +52,7 @@ async def dashboard(request: Request):
 
 
 @router.get("/admin/heatmap")
-async def get_heatmap(request: Request):
+async def get_heatmap(request: Request, token_data: dict = Depends(require_admin)):
     """Return region batch status data as JSON for heatmap."""
     async with get_db_session() as session:
         result = await session.execute(select(Batch.region_x, Batch.region_z, Batch.status, Batch.assigned_to))
@@ -68,7 +68,7 @@ async def get_heatmap(request: Request):
 
 
 @router.get("/admin/heatmap/html")
-async def get_heatmap_partial(request: Request):
+async def get_heatmap_partial(request: Request, token_data: dict = Depends(require_admin)):
     """Return HTML partial for heatmap grid."""
     async with get_db_session() as session:
         result = await session.execute(select(Batch.region_x, Batch.region_z, Batch.status))
@@ -100,7 +100,7 @@ async def get_heatmap_partial(request: Request):
 
 
 @router.get("/admin/stats")
-async def admin_stats(request: Request):
+async def admin_stats(request: Request, token_data: dict = Depends(require_admin)):
     """Return storage and batch statistics."""
     storage = ChunkStorage()
     regions = storage.list_regions()
@@ -138,7 +138,7 @@ async def admin_stats(request: Request):
 
 
 @router.get("/admin/progress")
-async def get_progress(request: Request):
+async def get_progress(request: Request, token_data: dict = Depends(require_admin)):
     """Return assembly progress and batch status counts."""
     config = Config()
     assembler = RegionAssembler(config.world_name, verification=config.verification, dimension=config.dimension)
@@ -156,7 +156,7 @@ async def get_progress(request: Request):
 
 
 @router.get("/admin/progress/html")
-async def get_progress_partial(request: Request):
+async def get_progress_partial(request: Request, token_data: dict = Depends(require_admin)):
     """Return HTML partial for progress stats."""
     config = Config()
     assembler = RegionAssembler(config.world_name, verification=config.verification, dimension=config.dimension)
@@ -212,7 +212,7 @@ async def export_world(request: Request, token_data: dict = Depends(require_admi
 
 
 @router.get("/admin/archives")
-async def list_archives(request: Request):
+async def list_archives(request: Request, token_data: dict = Depends(require_admin)):
     """List available export archives."""
     config = Config()
     manager = ExportManager(config.world_name)
@@ -363,7 +363,7 @@ async def download_client(request: Request):
 
 
 @router.get("/admin/logs")
-async def get_logs():
+async def get_logs(token_data: dict = Depends(require_admin)):
     """Return recent log entries for dashboard."""
     from state import server_state
 
@@ -372,7 +372,7 @@ async def get_logs():
 
 
 @router.get("/admin/requests")
-async def get_requests():
+async def get_requests(token_data: dict = Depends(require_admin)):
     """Return recent API requests for dashboard."""
     from state import server_state
 
@@ -381,7 +381,7 @@ async def get_requests():
 
 
 @router.get("/admin/project")
-async def get_project():
+async def get_project(token_data: dict = Depends(require_admin)):
     """Return project info: uptime, config, task counts, clients."""
     import time as _time
 

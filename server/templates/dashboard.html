@@ -131,7 +131,10 @@
 const $ = s => document.getElementById(s);
 
 async function fetchJSON(url) {
-    try { const r = await fetch(url); return r.ok ? await r.json() : null; } catch { return null; }
+    try {
+        const r = await fetch(url, {headers: adminHeaders()});
+        return r.ok ? await r.json() : null;
+    } catch { return null; }
 }
 
 function statusClass(s) {
@@ -257,6 +260,7 @@ async function doAction(url, body = null) {
         }
         const d = await r.json();
         el.textContent = r.ok ? `OK: ${JSON.stringify(d).slice(0,80)}` : `Error ${r.status}: ${d.detail || ''}`;
+        if (r.ok) poll();
     } catch(e) { el.textContent = `Error: ${e.message}`; }
 }
 

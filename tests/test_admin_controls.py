@@ -148,3 +148,10 @@ async def test_compact_and_delete_archive(api_client, monkeypatch):
     deleted = api_client.delete("/admin/archives/old.tar.gz", headers=_headers())
     assert deleted.status_code == 200
     assert api_client.delete("/admin/archives/missing.tar.gz", headers=_headers()).status_code == 404
+
+
+def test_admin_reads_require_token(api_client):
+    assert api_client.get("/admin/project").status_code == 401
+    resp = api_client.get("/admin/project", headers=_headers())
+    assert resp.status_code == 200
+    assert resp.json()["paused"] is False
