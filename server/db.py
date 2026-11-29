@@ -149,6 +149,17 @@ async def init_db() -> None:
         await conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS idx_batches_region ON batches(region_x, region_z)")
         await conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS idx_batches_status ON batches(status)")
         await conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS idx_batches_assigned ON batches(assigned_to)")
+        await conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS idx_batches_world_status ON batches(world_id, status)")
+        await conn.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS idx_batches_assigned_status ON batches(assigned_to, status)"
+        )
+        await conn.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS idx_batches_world_region_status "
+            "ON batches(world_id, region_x, region_z, status)"
+        )
+        await conn.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS idx_validations_batch_path ON validations(batch_id, storage_path)"
+        )
         await conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS idx_clients_token ON clients(token)")
 
         # One active batch per (world, region, verification slot). Pending and

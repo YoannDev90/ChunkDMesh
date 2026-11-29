@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import logging
 
 import zstd
@@ -87,6 +86,8 @@ async def submit_tasks(
     if not chunk_hashes:
         raise HTTPException(status_code=400, detail="No chunk hashes submitted")
 
+    storage = ChunkStorage()
+
     async with get_db_session() as session:
         batch_result = await session.execute(select(Batch).where(Batch.id == batch_id).limit(1))
         batch = batch_result.scalar_one_or_none()
@@ -96,21 +97,19 @@ async def submit_tasks(
             raise HTTPException(status_code=403, detail="Batch is not assigned to this client")
         if batch.status == "validated":
             raise HTTPException(status_code=409, detail="Batch is already validated")
+
         expected_filename = _expected_region_filename(batch.region_x, batch.region_z)
         region_x, region_z = batch.region_x, batch.region_z
+        if set(chunk_hashes) != {expected_filename}:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Submission must contain exactly {expected_filename}",
+            )
 
-    if set(chunk_hashes) != {expected_filename}:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Submission must contain exactly {expected_filename}",
-        )
+        declared_hash = chunk_hashes[expected_filename]
+        if not declared_hash or not declared_hash.strip():
+            raise HTTPException(status_code=400, detail="Empty hash submitted")
 
-    declared_hash = chunk_hashes[expected_filename]
-    if not declared_hash or not declared_hash.strip():
-        raise HTTPException(status_code=400, detail="Empty hash submitted")
-    storage = ChunkStorage()
-
-    async with get_db_session() as session:
         v_result = await session.execute(
             select(Validation)
             .where(
@@ -121,33 +120,24 @@ async def submit_tasks(
             .limit(1)
         )
         v = v_result.scalar_one_or_none()
-        actual_hash = v.file_hash if v else None
+        actual_hash = v.file_hash if v else storage.get_mca_hash(expected_filename)
 
-    if actual_hash is None:
-        data = storage.read_mca(expected_filename)
-        if data is None:
+        if actual_hash is None:
             raise HTTPException(status_code=400, detail=f"Region file {expected_filename} has not been uploaded")
-        actual_hash = hashlib.sha256(data).hexdigest()
 
-    if actual_hash == declared_hash:
-        results = {expected_filename: {"status": "valid", "hash": actual_hash}}
-    else:
-        results = {
-            expected_filename: {
-                "status": "mismatch",
-                "declared_hash": declared_hash,
-                "actual_hash": actual_hash,
+        all_valid = actual_hash == declared_hash
+        if all_valid:
+            results = {expected_filename: {"status": "valid", "hash": actual_hash}}
+        else:
+            results = {
+                expected_filename: {
+                    "status": "mismatch",
+                    "declared_hash": declared_hash,
+                    "actual_hash": actual_hash,
+                }
             }
-        }
-    all_valid = actual_hash == declared_hash
 
-    logger.info("hash validation: batch=%s valid=%s/%s", batch_id, int(all_valid), 1)
-
-    async with get_db_session() as session:
-        batch_result = await session.execute(select(Batch).where(Batch.id == batch_id).limit(1))
-        batch = batch_result.scalar_one_or_none()
-        if not batch:
-            raise HTTPException(status_code=404, detail="Batch not found")
+        logger.info("hash validation: batch=%s valid=%s/%s", batch_id, int(all_valid), 1)
 
         batch.status = "completed" if all_valid else "hash_error"
 
