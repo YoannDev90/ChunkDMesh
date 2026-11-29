@@ -243,3 +243,6 @@ __marimo__/
 
 # Rust build artifacts
 tiler/target/
+
+# Agent memory
+.openhands/

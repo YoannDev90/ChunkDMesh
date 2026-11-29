@@ -109,16 +109,25 @@ class Config:
         self.minecraft_loader: str = self._clean_str(self.config.get("minecraft_loader")) or ""
         self.loader_version: str = self._clean_str(self.config.get("loader_version")) or ""
         self.chunky_version: str = self._clean_str(self.config.get("chunky_version")) or ""
-        self.world_name: str = self.config.get("world_name") or ""
-        self.dimension: str = self.config.get("dimension") or "overworld"
-        self.center: list = self.config.get("center") or [float("nan"), float("nan")]
-        self.seed: float = self.config.get("seed") or float("nan")
-        self.radius: int = self.config.get("radius") or 1024
-        self.shape: str = self.config.get("shape") or "square"
-        self.pattern: str = self.config.get("pattern") or "regions"
-        self.max_clients: int = self.config.get("max_clients") or 100
-        self.chunk_format: str = self.config.get("chunk_format") or "sha256"
-        self.verification: bool = self.config.get("verification") or False
+        self.world_name: str = self._clean_str(self.config.get("world_name")) or ""
+        self.dimension: str = (self._clean_str(self.config.get("dimension")) or "overworld").lower()
+
+        center = self.config.get("center")
+        if isinstance(center, (list, tuple)) and len(center) >= 2:
+            self.center: list[float | None] = [
+                self._coerce_float(center[0], float("nan")),
+                self._coerce_float(center[1], float("nan")),
+            ]
+        else:
+            self.center = [float("nan"), float("nan")]
+
+        self.seed: float = self._coerce_float(self.config.get("seed"), float("nan"))
+        self.radius: int = self._coerce_int(self.config.get("radius"), 1024)
+        self.shape: str = (self._clean_str(self.config.get("shape")) or "square").lower()
+        self.pattern: str = (self._clean_str(self.config.get("pattern")) or "regions").lower()
+        self.max_clients: int = self._coerce_int(self.config.get("max_clients"), 100)
+        self.chunk_format: str = (self._clean_str(self.config.get("chunk_format")) or "sha256").lower()
+        self.verification: bool = self._coerce_bool(self.config.get("verification"), False)
         self.use_spawn_as_center: bool = False
 
         self._normalize_defaults()
@@ -142,7 +151,52 @@ class Config:
             return None
         if isinstance(value, float) and math.isnan(value):
             return None
-        return str(value)
+        text = str(value).strip()
+        return text or None
+
+    @staticmethod
+    def _coerce_int(value, default: int) -> int:
+        if isinstance(value, bool):
+            return default
+        if isinstance(value, int):
+            return value
+        if isinstance(value, float):
+            return int(value) if math.isfinite(value) and value.is_integer() else default
+        if isinstance(value, str):
+            try:
+                return int(value.strip())
+            except ValueError:
+                return default
+        return default
+
+    @staticmethod
+    def _coerce_float(value, default: float) -> float:
+        if isinstance(value, bool):
+            return default
+        if isinstance(value, (int, float)):
+            return float(value)
+        if isinstance(value, str):
+            try:
+                return float(value.strip())
+            except ValueError:
+                return default
+        return default
+
+    @staticmethod
+    def _coerce_bool(value, default: bool = False) -> bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            lowered = value.strip().lower()
+            if lowered in {"true", "1", "yes", "on"}:
+                return True
+            if lowered in {"false", "0", "no", "off"}:
+                return False
+        if isinstance(value, (int, float)):
+            if isinstance(value, float) and math.isnan(value):
+                return default
+            return bool(value)
+        return default
 
     def save_config(self) -> None:
         """Write current config back to JSON5 file."""

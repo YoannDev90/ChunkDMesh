@@ -17,8 +17,11 @@ def _open_in_editor(path: Path) -> None:
     """Open the config file in the OS default text editor (best-effort)."""
     editor = os.environ.get("VISUAL") or os.environ.get("EDITOR")
     if editor:
-        subprocess.run([editor, str(path)], check=False)
-        return
+        try:
+            subprocess.run([editor, str(path)], check=False)
+            return
+        except OSError:
+            logger.warning("Could not launch editor %r; falling back to the OS opener", editor)
     try:
         if sys.platform == "win32":
             os.startfile(path)  # type: ignore[attr-defined]
