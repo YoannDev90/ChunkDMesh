@@ -55,6 +55,21 @@ class FakeHover:
     def get_hover_data(self, x, z):
         return {"chunk": {"x": x, "z": z}, "terrain": {"heights": [[64]]}}
 
+    def get_block_at_pixel(self, x, z, local_x, local_z):
+        return {
+            "block": {"id": 1, "name": "minecraft:stone", "height": 64},
+            "biome": {"id": -1, "name": "minecraft:plains"},
+            "coords": {
+                "chunk_x": x,
+                "chunk_z": z,
+                "local_x": local_x,
+                "local_z": local_z,
+                "world_x": x * 16 + local_x,
+                "world_z": z * 16 + local_z,
+                "y": 64,
+            },
+        }
+
 
 def _install(monkeypatch, tmp_path):
     from routes import map as map_routes
@@ -99,6 +114,17 @@ def test_hover_fallback_uses_service(monkeypatch, tmp_path):
 
     assert response.status_code == 200
     assert b'"chunk"' in response.body
+
+
+def test_hover_pixel_returns_block_data(monkeypatch, tmp_path):
+    from routes import map as map_routes
+
+    _install(monkeypatch, tmp_path)
+    response = asyncio.run(map_routes.map_hover_pixel(4, 5, 3, 7))
+
+    assert response.status_code == 200
+    assert b'"minecraft:stone"' in response.body
+    assert b'"world_x":67' in response.body
 
 
 def test_missing_tile_still_404(monkeypatch, tmp_path):

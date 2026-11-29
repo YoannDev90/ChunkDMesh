@@ -539,7 +539,14 @@ async def map_hover_pixel(chunk_x: int, chunk_z: int, local_x: int, local_z: int
     if not (0 <= local_x < 16 and 0 <= local_z < 16):
         raise HTTPException(status_code=400, detail="Invalid local coords")
     mg = _init_map_generator()
-    cached = mg["cache"].get_hover_data(chunk_x, chunk_z)
-    if not cached:
-        raise HTTPException(status_code=404, detail="Hover data not found (client must generate)")
-    return JSONResponse(cached)
+    if mg.get("hover"):
+        result = await to_thread.run_sync(
+            mg["hover"].get_block_at_pixel,
+            chunk_x,
+            chunk_z,
+            local_x,
+            local_z,
+        )
+        if "error" not in result:
+            return JSONResponse(result)
+    raise HTTPException(status_code=404, detail="Hover data not found (client must generate)")
