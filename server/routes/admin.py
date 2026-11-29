@@ -9,7 +9,7 @@ from pathlib import Path
 from assembler import RegionAssembler
 from config import Config
 from constants import sanitize_filename
-from db import Batch, get_db_session
+from db import Batch, Task, Validation, World, get_db_session
 from exporter import ExportManager
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -17,8 +17,9 @@ from fastapi.templating import Jinja2Templates
 from p2p_server import create_torrent
 from routes.auth import require_admin
 from s3_storage import create_storage_from_env
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from storage_manager import ChunkStorage
+from tasker import fill_tasks_table
 
 logger = logging.getLogger(__name__)
 
@@ -254,6 +255,87 @@ async def download_archive(filename: str, request: Request, token_data: dict = D
     return FileResponse(archive_path, media_type="application/gzip", filename=safe_name)
 
 
+@router.post("/admin/pause")
+async def pause_server(request: Request, token_data: dict = Depends(require_admin)):
+    """Stop assigning new batches while keeping current clients alive."""
+    from state import server_state
+
+    server_state.set_paused(True)
+    server_state.log("⏸", "Server paused by administrator")
+    return JSONResponse({"status": "paused"})
+
+
+@router.post("/admin/resume")
+async def resume_server(request: Request, token_data: dict = Depends(require_admin)):
+    """Resume batch assignments."""
+    from state import server_state
+
+    server_state.set_paused(False)
+    server_state.log("▶", "Server resumed by administrator")
+    return JSONResponse({"status": "running"})
+
+
+@router.post("/admin/requeue-failed")
+async def requeue_failed(request: Request, token_data: dict = Depends(require_admin)):
+    """Reset failed and hash-error batches for the configured world."""
+    config = Config()
+    async with get_db_session() as session:
+        world_ids = select(World.id).where(World.name == config.world_name)
+        result = await session.execute(
+            update(Batch)
+            .where(
+                Batch.world_id.in_(world_ids),
+                Batch.status.in_(["failed", "hash_error"]),
+            )
+            .values(status="pending", assigned_to=None, retry_count=0)
+        )
+        await session.commit()
+        requeued = max(0, result.rowcount or 0)
+    return JSONResponse({"status": "requeued", "count": requeued})
+
+
+@router.post("/admin/tasks/reset")
+async def reset_tasks(request: Request, token_data: dict = Depends(require_admin)):
+    """Delete all task/batch/validation rows and regenerate tasks from config."""
+    try:
+        payload = await request.json()
+    except Exception as err:
+        raise HTTPException(status_code=400, detail="Expected JSON body") from err
+    if not isinstance(payload, dict) or payload.get("confirm") != "RESET":
+        raise HTTPException(status_code=400, detail='Send {"confirm": "RESET"} to reset tasks')
+
+    async with get_db_session() as session:
+        await session.execute(delete(Validation))
+        await session.execute(delete(Batch))
+        await session.execute(delete(Task))
+        await session.commit()
+
+    config = Config()
+    await fill_tasks_table(config)
+    return JSONResponse({"status": "reset"})
+
+
+@router.post("/admin/compact")
+async def compact_storage(request: Request, token_data: dict = Depends(require_admin)):
+    """Remove unreferenced dedup blobs from region storage."""
+    result = ChunkStorage().compact_blobs()
+    return JSONResponse({"status": "compacted", **result})
+
+
+@router.delete("/admin/archives/{filename}")
+async def delete_archive(filename: str, request: Request, token_data: dict = Depends(require_admin)):
+    """Delete one export archive by filename."""
+    try:
+        safe_name = sanitize_filename(filename)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail="Invalid filename") from err
+    config = Config()
+    manager = ExportManager(config.world_name)
+    if not manager.delete_archive(safe_name):
+        raise HTTPException(status_code=404, detail="Archive not found")
+    return JSONResponse({"status": "deleted", "archive": safe_name})
+
+
 @router.get("/client/version")
 async def client_version():
     """Return the packaged client version for update checks."""
@@ -313,5 +395,6 @@ async def get_project():
             },
             "request_count": stats.request_count,
             "total_storage_mb": stats.total_storage_mb,
+            "paused": stats.paused,
         }
     )

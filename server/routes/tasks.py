@@ -89,6 +89,11 @@ class FailTaskRequest(BaseModel):
 @router.get("/batch")
 async def get_batch(request: Request, token_data: dict = Depends(verify_token)):
     """Assign next available batch to requesting client."""
+    from state import server_state
+
+    if server_state.snapshot().paused:
+        raise HTTPException(status_code=503, detail="Server is paused by an administrator")
+
     client_id = token_data.get("client_id")
     if not client_id:
         raise HTTPException(status_code=400, detail="Invalid token payload")

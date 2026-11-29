@@ -113,9 +113,14 @@
     <!-- Actions -->
     <div class="panel full" style="display:flex;align-items:center;gap:16px;">
         <div class="actions">
+            <button class="btn" onclick="doAction('/admin/pause')">Pause</button>
+            <button class="btn" onclick="doAction('/admin/resume')">Resume</button>
+            <button class="btn" onclick="doAction('/admin/requeue-failed')">Requeue failed</button>
             <button class="btn" onclick="doAction('/admin/assemble')">Assemble</button>
             <button class="btn" onclick="doAction('/admin/export')">Export</button>
             <button class="btn" onclick="doAction('/admin/torrent')">Torrent</button>
+            <button class="btn" onclick="doAction('/admin/compact')">Compact</button>
+            <button class="btn" onclick="resetTasks()">Reset tasks</button>
         </div>
         <div class="status-line" id="action-status"></div>
     </div>
@@ -164,6 +169,7 @@ async function updateProject() {
         <span class="label">Clients</span><span class="val">${d.clients}</span>
         <span class="label">Requests</span><span class="val">${d.request_count}</span>
         <span class="label">Storage</span><span class="val">${d.total_storage_mb} MB</span>
+        <span class="label">Scheduler</span><span class="val" style="color:${d.paused ? 'var(--yellow)' : 'var(--green)'}">${d.paused ? 'PAUSED' : 'RUNNING'}</span>
         <span class="label" style="grid-column:1/-1">
             <div class="progress-bar"><div class="progress-fill" style="width:${barW}%"></div></div>
             <div class="progress-label">${done}/${total} batches (${pct}%) — ${t.working} working, ${t.assigned} assigned</div>
@@ -230,21 +236,32 @@ function adminHeaders() {
     return token ? {Authorization: `Bearer ${token}`} : {};
 }
 
-async function doAction(url) {
+async function doAction(url, body = null) {
     const el = $('action-status');
     el.textContent = 'Working...';
+    const opts = {method:'POST', headers: adminHeaders()};
+    if (body !== null) {
+        opts.headers = {...opts.headers, 'Content-Type': 'application/json'};
+        opts.body = JSON.stringify(body);
+    }
     try {
-        let r = await fetch(url, {method:'POST', headers: adminHeaders()});
+        let r = await fetch(url, opts);
         if (r.status === 401 || r.status === 403) {
             const token = prompt('Admin token (CHUNKDMESH_ADMIN_TOKEN):');
             if (token) {
                 localStorage.setItem('chunkdmeshAdminToken', token);
-                r = await fetch(url, {method:'POST', headers: adminHeaders()});
+                opts.headers = {...opts.headers, ...adminHeaders()};
+                r = await fetch(url, opts);
             }
         }
         const d = await r.json();
         el.textContent = r.ok ? `OK: ${JSON.stringify(d).slice(0,80)}` : `Error ${r.status}: ${d.detail || ''}`;
     } catch(e) { el.textContent = `Error: ${e.message}`; }
+}
+
+function resetTasks() {
+    if (!confirm('Delete ALL tasks, batches and validations, then regenerate from config?')) return;
+    doAction('/admin/tasks/reset', {confirm: 'RESET'});
 }
 
 // ── Poll loop ────────────────────────────────────────

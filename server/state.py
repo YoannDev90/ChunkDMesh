@@ -27,6 +27,7 @@ class ServerStats:
     last_request_path: str = ""
     last_request_status: int = 0
     world_config: dict = field(default_factory=dict)
+    paused: bool = False
 
 
 class ServerState:
@@ -82,6 +83,11 @@ class ServerState:
         """Store world configuration snapshot."""
         with self._lock:
             self.stats.world_config = config
+
+    def set_paused(self, paused: bool) -> None:
+        """Pause or resume new batch assignments."""
+        with self._lock:
+            self.stats.paused = paused
 
     def snapshot(self) -> ServerStats:
         """Return thread-safe copy of current stats."""
