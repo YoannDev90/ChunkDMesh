@@ -57,6 +57,10 @@ jobs:
         shell: bash
         run: uv sync --extra dev
 
+      - name: Generate map palettes
+        shell: bash
+        run: uv run python scripts/generate_block_palette.py
+
       - name: Build server executable (PyInstaller)
         shell: bash
         run: uv run pyinstaller packaging/server.spec --clean --noconfirm

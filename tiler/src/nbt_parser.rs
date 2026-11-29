@@ -17,6 +17,7 @@ pub struct BlockEntry {
 #[derive(Debug, Clone)]
 pub struct BiomeEntry {
     pub local_x: u8,
+    pub y: i16,
     pub local_z: u8,
     pub biome_name: String,
 }
@@ -589,11 +590,12 @@ fn parse_chunk_nbt(data: &[u8], chunk_x: i32, chunk_z: i32) -> Result<ChunkRawDa
                                         let biome_name = &biome_palette[pal_idx];
 
                                         // Map biome 4x4x4 to actual block positions
-                                        for _dy in 0..4 {
+                                        for dy in 0..4 {
                                             for dz in 0..4 {
                                                 for dx in 0..4 {
                                                     biomes.push(BiomeEntry {
                                                         local_x: biome_local_x * 4 + dx as u8,
+                                                        y: section_y * 16 + (biome_local_y * 4 + dy) as i16,
                                                         local_z: biome_local_z * 4 + dz as u8,
                                                         biome_name: biome_name.clone(),
                                                     });
@@ -608,14 +610,15 @@ fn parse_chunk_nbt(data: &[u8], chunk_x: i32, chunk_z: i32) -> Result<ChunkRawDa
                 } else {
                     // Single biome
                     if let Some(name) = biome_palette.first() {
-                        for _biome_local_y in 0..4 {
+                        for biome_local_y in 0..4 {
                             for biome_local_z in 0..4 {
                                 for biome_local_x in 0..4 {
-                                    for _dy in 0..4 {
+                                    for dy in 0..4 {
                                         for dz in 0..4 {
                                             for dx in 0..4 {
                                                 biomes.push(BiomeEntry {
                                                     local_x: biome_local_x * 4 + dx as u8,
+                                                    y: section_y * 16 + (biome_local_y * 4 + dy) as i16,
                                                     local_z: biome_local_z * 4 + dz as u8,
                                                     biome_name: name.clone(),
                                                 });
@@ -629,14 +632,15 @@ fn parse_chunk_nbt(data: &[u8], chunk_x: i32, chunk_z: i32) -> Result<ChunkRawDa
                 }
             } else if biome_palette.len() == 1 {
                 let name = biome_palette[0].clone();
-                for _biome_local_y in 0..4 {
+                for biome_local_y in 0..4 {
                     for biome_local_z in 0..4 {
                         for biome_local_x in 0..4 {
-                            for _dy in 0..4 {
+                            for dy in 0..4 {
                                 for dz in 0..4 {
                                     for dx in 0..4 {
                                         biomes.push(BiomeEntry {
                                             local_x: biome_local_x * 4 + dx as u8,
+                                            y: section_y * 16 + (biome_local_y * 4 + dy) as i16,
                                             local_z: biome_local_z * 4 + dz as u8,
                                             biome_name: name.clone(),
                                         });

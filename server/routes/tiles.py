@@ -114,6 +114,10 @@ def _ensure_palettes() -> bool:
     if all((_DATA / f).exists() for f in required):
         return True
 
+    if getattr(sys, "frozen", False):
+        logger.warning("Palette files are missing from this packaged build")
+        return False
+
     script = _SRV.parent / "scripts" / "generate_block_palette.py"
     if not script.exists():
         logger.warning("Palette generation script not found at %s", script)

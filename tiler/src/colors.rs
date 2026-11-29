@@ -33,6 +33,36 @@ impl Rgb {
             b: (self.b as f32 * (1.0 - t) + other.b as f32 * t).clamp(0.0, 255.0) as u8,
         }
     }
+
+    /// Multiply by a biome tint, matching Xaero's integer channel math:
+    /// `floor(tint * texture / 255)`.
+    pub fn tinted(&self, tint: Rgb) -> Self {
+        Rgb {
+            r: ((self.r as u16 * tint.r as u16) / 255) as u8,
+            g: ((self.g as u16 * tint.g as u16) / 255) as u8,
+            b: ((self.b as u16 * tint.b as u16) / 255) as u8,
+        }
+    }
+}
+
+/// Biome tint channel selected by a block's tint index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TintType {
+    None,
+    Grass,
+    Foliage,
+    Water,
+}
+
+impl TintType {
+    fn from_name(name: &str) -> Self {
+        match name {
+            "grass" => TintType::Grass,
+            "foliage" => TintType::Foliage,
+            "water" => TintType::Water,
+            _ => TintType::None,
+        }
+    }
 }
 
 /// Error color for unknown blocks — bright magenta, highly visible
@@ -40,18 +70,37 @@ const ERROR_COLOR: Rgb = Rgb { r: 255, g: 0, b: 255 };
 
 // ── Block Palette ──────────────────────────────────────────────────
 
+fn default_alpha() -> u8 {
+    255
+}
+
 #[derive(Deserialize)]
 struct BlockEntry {
     r: u8,
     g: u8,
     b: u8,
+    #[serde(default = "default_alpha")]
+    a: u8,
+    #[serde(default)]
+    tint: String,
+    #[serde(default)]
+    short: bool,
     #[serde(default)]
     biome_tint: bool,
 }
 
-/// Block color palette — maps block name to RGB + biome tint flag.
+/// Resolved color information for one block.
+#[derive(Debug, Clone, Copy)]
+pub struct BlockInfo {
+    pub color: Rgb,
+    pub alpha: u8,
+    pub tint: TintType,
+    pub short: bool,
+}
+
+/// Block color palette — maps block name to texture color, alpha and tint.
 pub struct BlockPalette {
-    colors: HashMap<String, (Rgb, bool)>,
+    blocks: HashMap<String, BlockInfo>,
 }
 
 impl BlockPalette {
@@ -70,42 +119,65 @@ impl BlockPalette {
     pub fn from_json(json_str: &str) -> Self {
         let entries: HashMap<String, BlockEntry> =
             serde_json::from_str(json_str).unwrap_or_default();
-        let mut colors = HashMap::new();
+        let mut blocks = HashMap::new();
         for (name, entry) in entries {
-            colors.insert(name, (Rgb::new(entry.r, entry.g, entry.b), entry.biome_tint));
+            let mut tint = TintType::from_name(&entry.tint);
+            if tint == TintType::None && entry.biome_tint {
+                tint = TintType::Grass;
+            }
+            blocks.insert(
+                name,
+                BlockInfo {
+                    color: Rgb::new(entry.r, entry.g, entry.b),
+                    alpha: entry.a,
+                    tint,
+                    short: entry.short,
+                },
+            );
         }
-        BlockPalette { colors }
+        BlockPalette { blocks }
     }
 
     /// Create empty block palette (all blocks map to error color).
     pub fn empty() -> Self {
-        BlockPalette { colors: HashMap::new() }
+        BlockPalette { blocks: HashMap::new() }
+    }
+
+    /// Get full block info. Returns magenta/opaque/untinted for unknown blocks.
+    pub fn get_block_info(&self, name: &str) -> BlockInfo {
+        self.blocks.get(name).copied().unwrap_or(BlockInfo {
+            color: ERROR_COLOR,
+            alpha: 255,
+            tint: TintType::None,
+            short: false,
+        })
     }
 
     /// Get block color by name. Returns bright magenta for unknown blocks.
     pub fn get_block_color(&self, name: &str) -> Rgb {
-        self.colors.get(name).map(|(c, _)| *c).unwrap_or(ERROR_COLOR)
+        self.get_block_info(name).color
     }
 
     /// Check if block has biome tint flag.
     pub fn is_biome_tint_block(&self, name: &str) -> bool {
-        self.colors.get(name).map(|(_, tint)| *tint).unwrap_or(false)
+        self.get_block_info(name).tint != TintType::None
     }
 
     /// Number of blocks in palette.
     pub fn len(&self) -> usize {
-        self.colors.len()
+        self.blocks.len()
     }
 }
 
 // ── Biome Palette ──────────────────────────────────────────────────
 
-/// Biome color data from palette JSON — grass/foliage color, temperature, downfall.
+/// Biome color data from palette JSON — grass/foliage/water colors, temperature, downfall.
 #[derive(Deserialize, Clone)]
 pub struct BiomeColorEntry {
     pub grass_color: RgbEntry,
-    #[allow(dead_code)]
     pub foliage_color: RgbEntry,
+    #[serde(default = "default_water_entry")]
+    pub water_color: RgbEntry,
     #[allow(dead_code)]
     pub temperature: f32,
     #[allow(dead_code)]
@@ -120,6 +192,16 @@ pub struct RgbEntry {
     pub b: u8,
 }
 
+impl Default for RgbEntry {
+    fn default() -> Self {
+        RgbEntry { r: 140, g: 140, b: 140 }
+    }
+}
+
+fn default_water_entry() -> RgbEntry {
+    RgbEntry { r: 63, g: 118, b: 228 }
+}
+
 impl From<RgbEntry> for Rgb {
     /// Convert deserialized `RgbEntry` to `Rgb` color.
     fn from(e: RgbEntry) -> Self {
@@ -127,7 +209,7 @@ impl From<RgbEntry> for Rgb {
     }
 }
 
-/// Biome color palette — maps biome name to grass/foliage color.
+/// Biome color palette — maps biome name to grass/foliage/water colors.
 pub struct BiomePalette {
     biomes: HashMap<String, BiomeColorEntry>,
 }
@@ -155,12 +237,20 @@ impl BiomePalette {
         BiomePalette { biomes: HashMap::new() }
     }
 
+    /// Look up the tint color for a biome and tint type.
+    pub fn get_color(&self, name: &str, tint: TintType) -> Option<Rgb> {
+        let biome = self.biomes.get(name)?;
+        Some(match tint {
+            TintType::Grass => Rgb::from(biome.grass_color),
+            TintType::Foliage => Rgb::from(biome.foliage_color),
+            TintType::Water => Rgb::from(biome.water_color),
+            TintType::None => return None,
+        })
+    }
+
     /// Look up grass color for biome name. Returns gray default if missing.
     pub fn get_biome_color(&self, name: &str) -> Rgb {
-        self.biomes
-            .get(name)
-            .map(|b| Rgb::from(b.grass_color))
-            .unwrap_or(Rgb::new(140, 140, 140))
+        self.get_color(name, TintType::Grass).unwrap_or(Rgb::new(140, 140, 140))
     }
 
     /// Number of biomes in palette.

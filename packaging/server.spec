@@ -39,6 +39,11 @@ datas = [
     (str(SERVER_DIR / "config" / "world_config.json5"), "data"),
 ]
 
+for palette_name in ("block_colors.json", "biome_colors.json", "biome_tint_blocks.json"):
+    palette_path = ROOT / "data" / palette_name
+    if palette_path.exists():
+        datas.append((str(palette_path), "data"))
+
 a = Analysis(
     [str(SERVER_DIR / "main.py")],
     pathex=[str(SERVER_DIR), str(ROOT)],

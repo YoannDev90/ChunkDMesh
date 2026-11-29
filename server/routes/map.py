@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import logging
 import shutil
 import threading
@@ -58,24 +59,40 @@ def _init_map_generator():
 
         from map_generator import HoverService, MapConfig, RustTiler, TileCache
 
+        map_cfg = MapConfig.from_flat_regions_dir(str(_DATA / "regions"))
         try:
             from config import Config
 
-            _config = Config()
-            _ = _config.world_name
+            dimension = Config().dimension
+            if dimension in ("overworld", "nether", "end"):
+                map_cfg.dimension = dimension
         except Exception:
             pass
-
-        map_cfg = MapConfig.from_flat_regions_dir(str(_DATA / "regions"))
 
         cache_dir = _DATA / ".map_cache"
         cache_dir.mkdir(parents=True, exist_ok=True)
         cache = TileCache(cache_dir)
+
+        render_config = {
+            "enable_shading": map_cfg.enable_shading,
+            "enable_biome_tint": map_cfg.enable_biome_tint,
+            "enable_waterflow": map_cfg.enable_waterflow,
+            "shading": {
+                "terrain_depth": map_cfg.terrain_depth,
+                "terrain_slopes": map_cfg.terrain_slopes,
+                "biome_blending": map_cfg.biome_blending,
+                "dimension": map_cfg.dimension,
+            },
+        }
+        render_config_path = cache_dir / "render_config.json"
+        render_config_path.write_text(json.dumps(render_config))
+
         tiler = RustTiler(
             map_cfg.rust_binary,
             palette_path=map_cfg.palette_path,
             biome_colors_path=map_cfg.biome_colors_path,
             biome_tints_path=map_cfg.biome_tints_path,
+            config_path=str(render_config_path),
         )
 
         _map_generator = {

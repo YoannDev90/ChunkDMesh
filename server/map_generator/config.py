@@ -20,13 +20,10 @@ class MapConfig:
     enable_biome_tint: bool = True
     enable_waterflow: bool = True
 
-    light_direction: tuple = (-0.5, 0.7, 0.5)
-    height_exaggeration: float = 2.0
-    shadow_strength: float = 0.7
-    cave_darkness: float = 0.6
-
-    min_river_length: int = 4
-    waterfall_threshold: float = 5.0
+    terrain_depth: bool = True
+    terrain_slopes: int = 2
+    biome_blending: bool = True
+    dimension: str = "overworld"
 
     redis_url: str = "redis://localhost:6379"
     cache_ttl_seconds: int = 3600

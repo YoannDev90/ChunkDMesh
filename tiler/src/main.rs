@@ -4,7 +4,7 @@ use std::time::Instant;
 use minecraft_map_generator::colors::{BiomePalette, BiomeTintBlocks, BlockCategories, BlockPalette};
 use minecraft_map_generator::config::TilerConfig;
 use minecraft_map_generator::nbt_parser::{read_chunk, read_region_file};
-use minecraft_map_generator::renderer::{render_chunk, RenderConfig};
+use minecraft_map_generator::renderer::{render_chunk, render_region_chunks, RenderConfig};
 
 /// Print CLI usage info to stderr.
 fn print_usage() {
@@ -12,7 +12,7 @@ fn print_usage() {
     eprintln!("Usage: {name} [options] <region.mca> <chunk_x> <chunk_z>");
     eprintln!("       {name} [options] <region.mca> --all [--output-dir <dir>]");
     eprintln!("Options:");
-    eprintln!("  --config <path>        Tiler config JSON (water overlay, shading, etc.)");
+    eprintln!("  --config <path>        Tiler config JSON (shading, biome tint, water overlay)");
     eprintln!("  --palette <path>       Block color palette JSON");
     eprintln!("  --biome-colors <path>  Biome color palette JSON");
     eprintln!("  --biome-tints <path>   Biome tint block list JSON");
@@ -169,7 +169,13 @@ fn main() {
         Some(p) => match TilerConfig::from_file(&p.to_string_lossy().as_ref()) {
             Ok(cfg) => {
                 eprintln!("Config loaded from {}", p.display());
-                eprintln!("  water overlay: {:?} @ {:.0}%", cfg.water_overlay_color, cfg.water_overlay_blend * 100.0);
+                eprintln!(
+                    "  dimension: {} | slopes: {} | depth: {} | biome blending: {}",
+                    cfg.shading.dimension,
+                    cfg.shading.terrain_slopes,
+                    cfg.shading.terrain_depth,
+                    cfg.shading.biome_blending
+                );
                 RenderConfig::from(&cfg)
             }
             Err(e) => { eprintln!("Error: {e}"); std::process::exit(1); }
@@ -201,10 +207,19 @@ fn main() {
         eprintln!("Read {} chunks in {:?}", chunks.len(), start.elapsed());
 
         use rayon::prelude::*;
-        let errors: Vec<String> = chunks.par_iter().filter_map(|c| {
-            let out = render_chunk(c, &config, &block_palette, &biome_palette, &biome_tint_blocks, &block_categories);
-            let png_path = args.output_dir.join(format!("chunk_{}_{}.png", c.chunk_x, c.chunk_z));
-            let json_path = args.output_dir.join(format!("chunk_{}_{}.json", c.chunk_x, c.chunk_z));
+        // Render the whole region together so slope shading and biome blending
+        // can use neighbouring chunks instead of treating each chunk in isolation.
+        let rendered = render_region_chunks(
+            &chunks,
+            &config,
+            &block_palette,
+            &biome_palette,
+            &biome_tint_blocks,
+            &block_categories,
+        );
+        let errors: Vec<String> = rendered.par_iter().filter_map(|(cx, cz, out)| {
+            let png_path = args.output_dir.join(format!("chunk_{cx}_{cz}.png"));
+            let json_path = args.output_dir.join(format!("chunk_{cx}_{cz}.json"));
             let mut write_errors = Vec::new();
             if let Err(e) = std::fs::write(&png_path, &out.png_data) {
                 write_errors.push(format!("Failed to write {}: {}", png_path.display(), e));

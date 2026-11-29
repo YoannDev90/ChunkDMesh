@@ -123,6 +123,38 @@ uv run python client/main.py --bg
 
 The map viewer renders Minecraft regions to PNG tiles using a Rust bridge. Supports zoom levels 0–5, hover tooltips with block/biome data, and tiles are cached on disk.
 
+Rendering follows Xaero's World Map surface algorithm: the largest up-facing
+block model quad is sampled on an 8×8 grid, multiplied by the biome grass /
+foliage / water tint (5-sample biome blending), then lit with Xaero's
+height/depth and directional slope shading. Water and lava are composited as
+translucent overlays using the vanilla sprite alpha.
+
+The palette files live in `data/` (gitignored). They are generated on the first
+palette request, or manually:
+
+```sh
+uv run python scripts/generate_block_palette.py                 # 1.20.4, auto-download
+uv run python scripts/generate_block_palette.py --version 1.21
+uv run python scripts/generate_block_palette.py --jar path/to/client.jar
+```
+
+To reproduce the look from an existing region file:
+
+```sh
+cargo build --release --manifest-path tiler/Cargo.toml
+./tiler/target/release/mcmap \
+  --palette data/block_colors.json \
+  --biome-colors data/biome_colors.json \
+  --biome-tints data/biome_tint_blocks.json \
+  --block-categories tiler/config/block_categories.json \
+  path/to/r.0.0.mca --all --output-dir /tmp/map
+```
+
+The optional `--config` JSON controls `enable_shading`, `enable_biome_tint`,
+`enable_waterflow`, and `shading.{terrain_depth,terrain_slopes,biome_blending,dimension}`.
+`terrain_slopes` is `0` (none), `1` (height only), `2` (Xaero default) or `3`
+(smooth); `dimension` is `overworld`, `nether` or `end`.
+
 ### Export
 
 Admin reads, mutations, and exports require an operator token. Set it before

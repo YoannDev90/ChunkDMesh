@@ -16,17 +16,24 @@ class RustTiler:
     """
 
     def __init__(
-        self, binary_path: str, palette_path: str = "", biome_colors_path: str = "", biome_tints_path: str = ""
+        self,
+        binary_path: str,
+        palette_path: str = "",
+        biome_colors_path: str = "",
+        biome_tints_path: str = "",
+        config_path: str = "",
     ):
-        """Initialize Rust tiler bridge with paths to binary and palette files."""
+        """Initialize Rust tiler bridge with paths to binary, palettes and render config."""
         self.binary = binary_path
         self.palette_path = palette_path
         self.biome_colors_path = biome_colors_path
         self.biome_tints_path = biome_tints_path
+        self.config_path = config_path
 
     def _build_base_cmd(self) -> list[str]:
         cmd = [self.binary]
         for flag, path in [
+            ("--config", self.config_path),
             ("--palette", self.palette_path),
             ("--biome-colors", self.biome_colors_path),
             ("--biome-tints", self.biome_tints_path),
