@@ -14,7 +14,7 @@ import logging
 from datetime import datetime
 from pathlib import Path
 
-from sqlalchemy import BIGINT, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func, text
+from sqlalchemy import BIGINT, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, event, func, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -129,15 +129,28 @@ engine = create_async_engine(DATABASE_URL, echo=False, future=True, connect_args
 AsyncSessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
 
+@event.listens_for(engine.sync_engine, "connect")
+def _configure_sqlite_connection(dbapi_connection, _connection_record):
+    """Apply per-connection SQLite settings to every pooled connection."""
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute("PRAGMA synchronous=NORMAL")
+        cursor.execute("PRAGMA cache_size=-32000")  # 32 MB per connection
+        cursor.execute("PRAGMA busy_timeout=5000")
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute("PRAGMA mmap_size=268435456")
+        cursor.execute("PRAGMA temp_store=MEMORY")
+        cursor.execute("PRAGMA wal_autocheckpoint=1000")
+        cursor.execute("PRAGMA journal_size_limit=67108864")
+    finally:
+        cursor.close()
+
+
 async def init_db() -> None:
     """Create database tables with WAL mode + indexes."""
     async with engine.begin() as conn:
-        # Optimize SQLite for concurrent read/write
+        # WAL is persistent; per-connection pragmas are applied on connect.
         await conn.exec_driver_sql("PRAGMA journal_mode=WAL")
-        await conn.exec_driver_sql("PRAGMA synchronous=NORMAL")
-        await conn.exec_driver_sql("PRAGMA cache_size=-64000")  # 64 MB cache
-        await conn.exec_driver_sql("PRAGMA busy_timeout=5000")
-        await conn.exec_driver_sql("PRAGMA foreign_keys=ON")
 
         await conn.run_sync(Base.metadata.create_all)
 
@@ -177,6 +190,8 @@ async def init_db() -> None:
             await conn.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS uq_worlds_name ON worlds(name)")
         except OperationalError:
             logger.exception("Could not create unique world-name index; clean duplicate world names")
+
+        await conn.exec_driver_sql("PRAGMA optimize")
 
 
 def get_db_session() -> AsyncSession:
