@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import time
 from pathlib import Path
 
@@ -327,14 +326,9 @@ def _upload_and_submit(
             )
             return
 
-        file_hash = hashlib.sha256()
-        with open(expected_file, "rb") as fh:
-            for chunk in iter(lambda: fh.read(1024 * 64), b""):
-                file_hash.update(chunk)
-        hex_hash = file_hash.hexdigest()
-
         try:
-            uploader.upload_file(batch_id, expected_file)
+            upload_result = uploader.upload_file(batch_id, expected_file)
+            hex_hash = upload_result["client_hash"]
             log_fn("📤", f"Uploaded {expected_file.name} ({expected_file.stat().st_size} bytes)")
         except Exception as e:
             log_fn("❌", f"Upload failed for {expected_file.name}: {e}")
