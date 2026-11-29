@@ -50,6 +50,29 @@ class SupportedLoaders(enum.Enum):
 _config_lock = threading.Lock()
 
 
+def _default_config_path() -> str:
+    """Resolve the world config path for both source and frozen runs.
+
+    A packaged build ships the template under ``data/``; a source checkout keeps
+    it in ``server/config/``. Prefer the data copy when present, otherwise fall
+    back to the tracked source template so ``run.py server`` works from a clone.
+    """
+    env_path = os.environ.get("CHUNKMESH_CONFIG_PATH")
+    if env_path:
+        return env_path
+
+    root = bundle_root()
+    data_path = root / "data" / "world_config.json5"
+    if data_path.exists():
+        return str(data_path)
+
+    source_path = root / "server" / "config" / "world_config.json5"
+    if source_path.exists():
+        return str(source_path)
+
+    return str(data_path)
+
+
 class Config:
     """Singleton world configuration loaded from JSON5 file."""
 
@@ -58,7 +81,7 @@ class Config:
 
     def __new__(cls, path: str | None = None):
         if path is None:
-            path = os.environ.get("CHUNKMESH_CONFIG_PATH") or str(bundle_root() / "data" / "world_config.json5")
+            path = _default_config_path()
         with _config_lock:
             if path in cls._instances:
                 return cls._instances[path]
@@ -69,7 +92,7 @@ class Config:
     def __init__(self, path: str | None = None):
         """Initialize Config singleton, load and normalize values from JSON5."""
         if path is None:
-            path = os.environ.get("CHUNKMESH_CONFIG_PATH") or str(bundle_root() / "data" / "world_config.json5")
+            path = _default_config_path()
         with _config_lock:
             if path in self._initialized:
                 return
