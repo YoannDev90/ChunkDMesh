@@ -107,3 +107,14 @@ async def test_fill_tasks_offsets_by_configured_center():
     coords = [(t.region_x, t.region_z) for t in tasks]
     assert (2, -1) in coords
     assert (0, 0) not in coords
+
+
+async def test_client_cannot_hold_two_active_batches(monkeypatch):
+    monkeypatch.setattr(tasker, "Config", lambda *a, **k: FakeConfig())
+    await _create_tasks([(0, 0)])
+    (client_id,) = await _create_clients(1)
+
+    await tasker.attribute_tasks_to_client(client_id)
+
+    with pytest.raises(ValueError, match="No available tasks"):
+        await tasker.attribute_tasks_to_client(client_id)

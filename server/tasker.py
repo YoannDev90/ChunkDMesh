@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 logger = logging.getLogger(__name__)
 
 MAX_ASSIGNMENTS = 2
+MAX_ACTIVE_BATCHES_PER_CLIENT = 1
 CLAIM_ATTEMPTS = 20
 REGION_SIZE_BLOCKS = 512
 
@@ -101,6 +102,15 @@ async def _claim_task(client_id: int, config, max_assign: int):
             .scalar_subquery()
         )
 
+        client_active_subq = (
+            select(func.count(Batch.id))
+            .where(
+                Batch.assigned_to == client_id,
+                Batch.status.in_(["assigned", "working"]),
+            )
+            .scalar_subquery()
+        )
+
         candidate = (
             select(
                 literal(client_id).label("assigned_to"),
@@ -110,7 +120,7 @@ async def _claim_task(client_id: int, config, max_assign: int):
                 count_subq.label("assignment_slot"),
                 literal("assigned").label("status"),
             )
-            .where(count_subq < max_assign)
+            .where(count_subq < max_assign, client_active_subq < MAX_ACTIVE_BATCHES_PER_CLIENT)
             .order_by(Task.id)
             .limit(1)
         )
