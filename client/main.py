@@ -102,6 +102,7 @@ def main(bg: bool = False, compile_mcmap: bool = False):
     loader_version = config.get("loader_version", "0.19.3")
     seed = config.get("seed", 0)
     shape = config.get("shape", "square")
+    pattern = config.get("pattern", "regions")
     dimension = config.get("dimension", "overworld")
 
     set_status("java")
@@ -222,6 +223,7 @@ def main(bg: bool = False, compile_mcmap: bool = False):
         chunky=lifecycle.chunky,
         uploader=uploader,
         shape=shape,
+        pattern=pattern,
         monitor=monitor,
         log_fn=log,
         set_status_fn=set_status,

@@ -79,6 +79,7 @@ def run_work_loop(
     set_batch_count_fn,
     expected_chunks: int = 1024,
     tiler=None,
+    pattern: str = "regions",
 ) -> int:
     """Main work loop. Returns batch count when done."""
 
@@ -125,6 +126,7 @@ def run_work_loop(
                 x2,
                 z2,
                 shape,
+                pattern,
                 dimension,
                 region_dir,
                 region_label,
@@ -167,7 +169,20 @@ def run_work_loop(
 
 
 def _run_chunky(
-    chunky, rcon, x1, z1, x2, z2, shape, dimension, region_dir, region_label, log_fn, set_progress_fn, expected_chunks
+    chunky,
+    rcon,
+    x1,
+    z1,
+    x2,
+    z2,
+    shape,
+    pattern,
+    dimension,
+    region_dir,
+    region_label,
+    log_fn,
+    set_progress_fn,
+    expected_chunks,
 ):
     """Run Chunky generation for a region and poll until complete.
 
@@ -201,7 +216,7 @@ def _run_chunky(
     rcon.run("chunky", "dimension", dimension)
     chunky.set_corners(x1, z1, x2, z2)
     rcon.run("chunky", "shape", shape)
-    rcon.run("chunky", "pattern", "loop")
+    rcon.run("chunky", "pattern", pattern)
     start_resp = rcon.run("chunky", "start")
     if "confirm" in start_resp.lower():
         log_fn("⛏️ ", "Existing task detected, confirming...")

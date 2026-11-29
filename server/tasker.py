@@ -17,6 +17,15 @@ logger = logging.getLogger(__name__)
 
 MAX_ASSIGNMENTS = 2
 CLAIM_ATTEMPTS = 20
+REGION_SIZE_BLOCKS = 512
+
+
+def _center_region(config) -> tuple[int, int]:
+    """Return the region containing the configured center block, if any."""
+    center = getattr(config, "center", None)
+    if not center or center[0] is None or center[1] is None:
+        return 0, 0
+    return math.floor(float(center[0]) / REGION_SIZE_BLOCKS), math.floor(float(center[1]) / REGION_SIZE_BLOCKS)
 
 
 async def fill_tasks_table(config: Config):
@@ -38,10 +47,11 @@ async def fill_tasks_table(config: Config):
             radius_regions,
         )
 
+        center_rx, center_rz = _center_region(config)
         tasks_to_add = []
         for rx, rz in generate_spiral_order(radius_regions):
             if region_intersects_shape(rx, rz, shape, radius_chunks):
-                tasks_to_add.append(Task(region_x=rx, region_z=rz))
+                tasks_to_add.append(Task(region_x=rx + center_rx, region_z=rz + center_rz))
 
             if len(tasks_to_add) >= 1000:
                 session.add_all(tasks_to_add)

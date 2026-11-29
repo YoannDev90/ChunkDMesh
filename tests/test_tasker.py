@@ -92,3 +92,18 @@ async def test_claim_moves_to_next_task_when_slots_are_full(monkeypatch):
     regions = [tuple(result[1][0]) for result in results]
     assert regions.count((0, 0)) == 2
     assert regions.count((1, 0)) == 1
+
+
+async def test_fill_tasks_offsets_by_configured_center():
+    class CenterConfig:
+        radius = 16
+        shape = "circle"
+        center = [1024.0, -512.0]
+
+    await tasker.fill_tasks_table(CenterConfig())
+
+    async with get_db_session() as session:
+        tasks = (await session.execute(select(Task))).scalars().all()
+    coords = [(t.region_x, t.region_z) for t in tasks]
+    assert (2, -1) in coords
+    assert (0, 0) not in coords

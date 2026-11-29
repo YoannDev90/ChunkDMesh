@@ -9,12 +9,14 @@ import secrets
 import threading
 from pathlib import Path
 
-from constants import JWT_EXPIRY_HOURS
+from config import Config
+from constants import HEARTBEAT_TIMEOUT_SECONDS, JWT_EXPIRY_HOURS
 from db import Client, get_db_session
 from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from jwt import ExpiredSignatureError, PyJWTError, decode, encode
 from pydantic import BaseModel
+from sqlalchemy import func, select
 
 logger = logging.getLogger(__name__)
 
@@ -104,16 +106,29 @@ async def login(login_request: LoginRequest, request: Request):
     """Register client and return JWT token."""
     sk_key = get_secret_key()
     client_host = request.client.host if request.client else ""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cutoff = now - datetime.timedelta(seconds=HEARTBEAT_TIMEOUT_SECONDS)
+    config = Config()
+
     async with get_db_session() as session:
+        active_result = await session.execute(
+            select(func.count(Client.id)).where(
+                Client.last_seen.isnot(None),
+                Client.last_seen >= cutoff,
+            )
+        )
+        if (active_result.scalar() or 0) >= config.max_clients:
+            raise HTTPException(status_code=429, detail="Server is at capacity")
+
         client = Client(
             token=None,
             ip=client_host,
             power_score=login_request.power_score,
+            last_seen=now,
         )
         session.add(client)
         await session.flush()
 
-        now = datetime.datetime.now(datetime.timezone.utc)
         payload = {
             "client_id": client.id,
             "client_ip": client_host,
