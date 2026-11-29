@@ -1,6 +1,8 @@
 """Client-side benchmark: generates a small zone to measure chunk generation speed."""
 
+import queue
 import secrets
+import threading
 import time
 from pathlib import Path
 
@@ -72,18 +74,34 @@ class BenchmarkRunner:
             bufsize=1,
         )
 
+        output: queue.Queue[str] = queue.Queue()
+        drain = threading.Event()
+
+        def _read_output():
+            for line in proc.stdout:
+                if not drain.is_set():
+                    output.put(line)
+
+        threading.Thread(target=_read_output, daemon=True).start()
+
         ready = False
-        lines = []
-        for line in iter(proc.stdout.readline, ""):
-            line = line.rstrip()
-            lines.append(line)
+        deadline = time.time() + 180
+        while time.time() < deadline:
+            try:
+                line = output.get(timeout=1).rstrip()
+            except queue.Empty:
+                if proc.poll() is not None:
+                    break
+                continue
             if "Done" in line or "RCON listener started" in line:
                 ready = True
+                drain.set()
                 break
             if proc.poll() is not None:
                 break
 
         if not ready:
+            drain.set()
             proc.kill()
             raise RuntimeError("Server did not start for benchmark")
 

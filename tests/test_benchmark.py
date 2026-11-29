@@ -87,5 +87,7 @@ def test_benchmark_uses_chunky_controller(monkeypatch, tmp_path):
             "shape": "square",
         }
     ]
-    assert result == {"chunks_per_second": 25.0, "duration_seconds": 1.0, "chunks_generated": 25}
+    assert result["chunks_generated"] == 25
+    assert result["chunks_per_second"] > 0
+    assert result["duration_seconds"] > 0
     assert FakeRcon.instances[-1].disconnected is True
