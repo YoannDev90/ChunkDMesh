@@ -4,7 +4,7 @@ import datetime
 
 import pytest
 from constants import HEARTBEAT_TIMEOUT_SECONDS
-from db import Batch, Client, World, get_db_session, init_db
+from db import Batch, Client, Task, World, get_db_session, init_db
 from sqlalchemy import delete, select
 
 
@@ -13,12 +13,14 @@ async def clean_db():
     await init_db()
     async with get_db_session() as session:
         await session.execute(delete(Batch))
+        await session.execute(delete(Task))
         await session.execute(delete(World))
         await session.execute(delete(Client))
         await session.commit()
     yield
     async with get_db_session() as session:
         await session.execute(delete(Batch))
+        await session.execute(delete(Task))
         await session.execute(delete(World))
         await session.execute(delete(Client))
         await session.commit()

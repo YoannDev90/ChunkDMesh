@@ -32,9 +32,10 @@ def _center_region(config) -> tuple[int, int]:
 async def fill_tasks_table(config: Config):
     """Fills the tasks table with regions in spiral order from center."""
     async with get_db_session() as session:
-        existing = await session.execute(select(func.count(Task.id)))
+        world = await _get_or_create_world(session, config)
+        existing = await session.execute(select(func.count(Task.id)).where(Task.world_id == world.id))
         if existing.scalar() > 0:
-            logger.info("Tasks table already populated, skipping fill.")
+            logger.info("Tasks table already populated for %s, skipping fill.", world.name)
             return
 
         radius_chunks = config.radius
@@ -52,7 +53,7 @@ async def fill_tasks_table(config: Config):
         tasks_to_add = []
         for rx, rz in generate_spiral_order(radius_regions):
             if region_intersects_shape(rx, rz, shape, radius_chunks):
-                tasks_to_add.append(Task(region_x=rx + center_rx, region_z=rz + center_rz))
+                tasks_to_add.append(Task(world_id=world.id, region_x=rx + center_rx, region_z=rz + center_rz))
 
             if len(tasks_to_add) >= 1000:
                 session.add_all(tasks_to_add)
@@ -143,6 +144,7 @@ async def _claim_task(client_id: int, config, max_assign: int):
                 retry_count_subq.label("retry_count"),
             )
             .where(
+                Task.world_id == world.id,
                 count_subq < max_assign,
                 client_active_subq < MAX_ACTIVE_BATCHES_PER_CLIENT,
                 failed_subq == 0,

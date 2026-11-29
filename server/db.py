@@ -98,15 +98,16 @@ class Batch(Base):
 
 
 class Task(Base):
-    """Available region rendering task."""
+    """Available region rendering task for one world."""
 
     __tablename__ = "tasks"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    world_id: Mapped[int] = mapped_column(ForeignKey("worlds.id"), nullable=False)
     region_x: Mapped[int] = mapped_column(Integer, nullable=False)
     region_z: Mapped[int] = mapped_column(Integer, nullable=False)
 
-    __table_args__ = (UniqueConstraint("region_x", "region_z", name="uq_task_region"),)
+    __table_args__ = (UniqueConstraint("world_id", "region_x", "region_z", name="uq_task_world_region"),)
 
 
 class Validation(Base):
@@ -146,6 +147,39 @@ def _configure_sqlite_connection(dbapi_connection, _connection_record):
         cursor.close()
 
 
+async def _migrate_tasks_world_id(conn) -> None:
+    """Rebuild the legacy global task table with a world_id column."""
+    result = await conn.exec_driver_sql("SELECT sql FROM sqlite_master WHERE type='table' AND name='tasks'")
+    row = result.fetchone()
+    if not row or ("world_id" in row[0] and "uq_task_region" not in row[0]):
+        return
+
+    await conn.exec_driver_sql("ALTER TABLE tasks RENAME TO tasks_legacy")
+    await conn.exec_driver_sql(
+        """
+        CREATE TABLE tasks (
+            id INTEGER NOT NULL,
+            world_id INTEGER NOT NULL,
+            region_x INTEGER NOT NULL,
+            region_z INTEGER NOT NULL,
+            PRIMARY KEY (id),
+            CONSTRAINT uq_task_world_region UNIQUE (world_id, region_x, region_z),
+            FOREIGN KEY(world_id) REFERENCES worlds (id)
+        )
+        """
+    )
+    await conn.exec_driver_sql(
+        """
+        INSERT INTO tasks (id, world_id, region_x, region_z)
+        SELECT id, COALESCE(world_id, (SELECT id FROM worlds ORDER BY id LIMIT 1)), region_x, region_z
+        FROM tasks_legacy
+        WHERE COALESCE(world_id, (SELECT id FROM worlds ORDER BY id LIMIT 1)) IS NOT NULL
+        """
+    )
+    await conn.exec_driver_sql("DROP TABLE tasks_legacy")
+    logger.info("Migrated tasks table to world-scoped regions")
+
+
 async def init_db() -> None:
     """Create database tables with WAL mode + indexes."""
     async with engine.begin() as conn:
@@ -153,6 +187,7 @@ async def init_db() -> None:
         await conn.exec_driver_sql("PRAGMA journal_mode=WAL")
 
         await conn.run_sync(Base.metadata.create_all)
+        await _migrate_tasks_world_id(conn)
 
         # Lightweight migration for databases created before assignment_slot.
         with contextlib.suppress(OperationalError):
@@ -174,6 +209,7 @@ async def init_db() -> None:
             "CREATE INDEX IF NOT EXISTS idx_validations_batch_path ON validations(batch_id, storage_path)"
         )
         await conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS idx_clients_token ON clients(token)")
+        await conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS idx_tasks_world ON tasks(world_id)")
 
         # One active batch per (world, region, verification slot). Pending and
         # hash_error rows are excluded so a region can be retried.

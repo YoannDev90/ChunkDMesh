@@ -4,7 +4,7 @@ import datetime
 
 import jwt
 import pytest
-from db import Batch, Client, Validation, World, get_db_session, init_db
+from db import Batch, Client, Task, Validation, World, get_db_session, init_db
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select
 
@@ -17,6 +17,7 @@ async def clean_db():
     async with get_db_session() as session:
         await session.execute(delete(Validation))
         await session.execute(delete(Batch))
+        await session.execute(delete(Task))
         await session.execute(delete(World))
         await session.execute(delete(Client))
         await session.commit()
@@ -24,6 +25,7 @@ async def clean_db():
     async with get_db_session() as session:
         await session.execute(delete(Validation))
         await session.execute(delete(Batch))
+        await session.execute(delete(Task))
         await session.execute(delete(World))
         await session.execute(delete(Client))
         await session.commit()

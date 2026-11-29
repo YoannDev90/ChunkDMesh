@@ -14,6 +14,9 @@ class FakeConfig:
     minecraft_version = "1.20.4"
     minecraft_loader = "fabric"
     verification = False
+    radius = 8
+    shape = "square"
+    center = None
 
     async def validate(self):
         return None
@@ -42,7 +45,10 @@ async def _create_clients(count: int) -> list[int]:
 
 async def _create_tasks(coords: list[tuple[int, int]]) -> None:
     async with get_db_session() as session:
-        session.add_all([Task(region_x=x, region_z=z) for x, z in coords])
+        world = World(name="test-world", seed=1)
+        session.add(world)
+        await session.flush()
+        session.add_all([Task(world_id=world.id, region_x=x, region_z=z) for x, z in coords])
         await session.commit()
 
 
@@ -96,6 +102,10 @@ async def test_claim_moves_to_next_task_when_slots_are_full(monkeypatch):
 
 async def test_fill_tasks_offsets_by_configured_center():
     class CenterConfig:
+        world_name = "test-world"
+        seed = 1
+        minecraft_version = "1.20.4"
+        minecraft_loader = "fabric"
         radius = 16
         shape = "circle"
         center = [1024.0, -512.0]
@@ -143,3 +153,24 @@ async def test_retry_count_carries_and_failed_region_is_not_reclaimed(monkeypatc
 
     with pytest.raises(ValueError, match="No available tasks"):
         await tasker.attribute_tasks_to_client(client_id)
+
+
+async def test_tasks_are_scoped_per_world(monkeypatch):
+    class OtherWorld(FakeConfig):
+        world_name = "other-world"
+
+    await tasker.fill_tasks_table(FakeConfig())
+    await tasker.fill_tasks_table(OtherWorld())
+
+    async with get_db_session() as session:
+        worlds = {w.name: w.id for w in (await session.execute(select(World))).scalars()}
+        task_worlds = {t.world_id for t in (await session.execute(select(Task))).scalars()}
+    assert task_worlds == set(worlds.values())
+
+    monkeypatch.setattr(tasker, "Config", lambda: OtherWorld())
+    (client_id,) = await _create_clients(1)
+    _, region = await tasker.attribute_tasks_to_client(client_id)
+    async with get_db_session() as session:
+        batch = (await session.execute(select(Batch))).scalar_one()
+    assert batch.world_id == worlds["other-world"]
+    assert region[0][0] == 0
