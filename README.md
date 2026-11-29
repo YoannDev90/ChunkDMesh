@@ -82,6 +82,10 @@ Starts server in background and client in foreground with a **unified TUI** that
 | `--port PORT` | Server port (default: `8000`) |
 | `--world-config PATH` | Path to world config JSON5 file |
 | `--bg` / `--background` | Client background mode (no TUI, plain output) |
+| `--auto-update` | Apply an available client update at startup |
+| `--p2p` | Try the server torrent for `mods.zip` before HTTP (requires libtorrent) |
+| `--benchmark` | Run and submit a generation benchmark before starting work |
+| `--invite-token TOKEN` | Invite token when the server sets `CHUNKDMESH_INVITE_TOKEN` |
 
 Examples:
 
