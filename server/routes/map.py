@@ -11,6 +11,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
+from anyio import to_thread
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.templating import Jinja2Templates
@@ -55,7 +56,7 @@ def _init_map_generator():
         if _map_generator is not None:
             return _map_generator
 
-        from map_generator import MapConfig, TileCache
+        from map_generator import HoverService, MapConfig, RustTiler, TileCache
 
         try:
             from config import Config
@@ -70,12 +71,25 @@ def _init_map_generator():
         cache_dir = _DATA / ".map_cache"
         cache_dir.mkdir(parents=True, exist_ok=True)
         cache = TileCache(cache_dir)
+        tiler = RustTiler(
+            map_cfg.rust_binary,
+            palette_path=map_cfg.palette_path,
+            biome_colors_path=map_cfg.biome_colors_path,
+            biome_tints_path=map_cfg.biome_tints_path,
+        )
 
         _map_generator = {
             "config": map_cfg,
             "cache": cache,
+            "tiler": tiler,
+            "hover": HoverService(map_cfg.region_dir, tiler, cache),
         }
         return _map_generator
+
+
+def _region_path(mg: dict, chunk_x: int, chunk_z: int) -> Path:
+    """Return the flat region file containing a chunk."""
+    return Path(mg["config"].region_dir) / f"r.{chunk_x >> 5}.{chunk_z >> 5}.mca"
 
 
 def _build_overview_image(cache_dir: Path) -> tuple[bytes, int, int, int, int, int, int] | None:
@@ -474,9 +488,25 @@ async def map_tile(zoom: int, x: int, y: int):
     mg = _init_map_generator()
     cache_dir = Path(mg["config"].tile_cache_dir)
 
-    # Zoom 5: serve directly from cache
+    # Zoom 5: serve directly from cache, rendering from the region file on miss
     if zoom == 5:
         png = mg["cache"].get_tile_png(x, y)
+        if png is None and mg.get("tiler"):
+            rendered, terrain = await to_thread.run_sync(mg["tiler"].render_chunk, str(_region_path(mg, x, y)), x, y)
+            if rendered:
+                mg["cache"].set_tile_png(x, y, rendered)
+                if terrain:
+                    mg["cache"].set_hover_data(
+                        x,
+                        y,
+                        {
+                            "chunk": {"x": x, "z": y},
+                            "terrain": terrain,
+                            "metadata": mg["hover"]._compute_metadata(terrain),
+                        },
+                    )
+                invalidate_overview(cache_dir)
+                png = rendered
         if png is None:
             raise HTTPException(status_code=404, detail="Tile not found (client must generate)")
         return Response(content=png, media_type="image/png", headers={"Cache-Control": "public, max-age=3600"})
@@ -495,6 +525,10 @@ async def map_hover_data(chunk_x: int, chunk_z: int):
     cached = mg["cache"].get_hover_data(chunk_x, chunk_z)
     if cached:
         return JSONResponse(cached)
+    if mg.get("hover"):
+        result = await to_thread.run_sync(mg["hover"].get_hover_data, chunk_x, chunk_z)
+        if "error" not in result:
+            return JSONResponse(result)
     raise HTTPException(status_code=404, detail="Hover data not found (client must generate)")
 
 
