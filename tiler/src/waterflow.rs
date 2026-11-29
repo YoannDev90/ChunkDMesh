@@ -27,6 +27,21 @@ pub struct WaterflowData {
     pub water_map: [[bool; 16]; 16],
 }
 
+/// Build waterflow data from an existing water map and per-column heights.
+pub fn find_water_from_maps(
+    water_map: [[bool; 16]; 16],
+    water_heights: [[f32; 16]; 16],
+) -> WaterflowData {
+    let rivers = find_river_segments(&water_map, 4);
+    let waterfalls = find_waterfalls_internal(&water_map, &water_heights, 5.0);
+
+    WaterflowData {
+        rivers,
+        waterfalls,
+        water_map,
+    }
+}
+
 /// Build water map for chunk: detect water blocks, rivers, and waterfalls.
 pub fn find_water(chunk: &ChunkRawData, categories: &BlockCategories) -> WaterflowData {
     let mut water_map = [[false; 16]; 16];
@@ -43,14 +58,7 @@ pub fn find_water(chunk: &ChunkRawData, categories: &BlockCategories) -> Waterfl
         }
     }
 
-    let rivers = find_river_segments(&water_map, 4);
-    let waterfalls = find_waterfalls_internal(&water_map, &water_heights, 5.0);
-
-    WaterflowData {
-        rivers,
-        waterfalls,
-        water_map,
-    }
+    find_water_from_maps(water_map, water_heights)
 }
 
 /// Find connected river segments ≥`min_length` cells.

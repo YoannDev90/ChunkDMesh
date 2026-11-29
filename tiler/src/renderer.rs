@@ -1,8 +1,9 @@
 use crate::colors::{BlockCategories, BlockPalette, BiomePalette, Rgb};
 use crate::nbt_parser::ChunkRawData;
 use crate::shading::{apply_shading, compute_normals, EdgeHeights, ShadingConfig};
-use crate::terrain::extract_terrain;
-use crate::waterflow::{find_water, WaterflowData};
+use crate::terrain::extract_terrain_and_water;
+use crate::waterflow::WaterflowData;
+use serde::ser::{Serialize, SerializeSeq, Serializer};
 
 /// Render configuration: shading, biome tint, water overlay, and waterflow.
 pub struct RenderConfig {
@@ -115,8 +116,7 @@ pub fn render_chunk_with_edges(
     categories: &BlockCategories,
     edge_heights: Option<&EdgeHeights>,
 ) -> RenderOutput {
-    let terrain = extract_terrain(chunk, categories);
-    let waterflow = find_water(chunk, categories);
+    let (terrain, waterflow) = extract_terrain_and_water(chunk, categories);
     render_prepared(
         &terrain,
         &waterflow,
@@ -188,49 +188,83 @@ fn render_to_png(colors: &[[Rgb; 16]; 16]) -> Vec<u8> {
     buf
 }
 
+struct GridRow<'a, T> {
+    data: &'a [[T; 16]; 16],
+    z: usize,
+}
+
+impl<T: Serialize> Serialize for GridRow<'_, T> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut seq = serializer.serialize_seq(Some(16))?;
+        for row in self.data {
+            seq.serialize_element(&row[self.z])?;
+        }
+        seq.end()
+    }
+}
+
+struct Grid2D<'a, T> {
+    data: &'a [[T; 16]; 16],
+}
+
+impl<T: Serialize> Serialize for Grid2D<'_, T> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut seq = serializer.serialize_seq(Some(16))?;
+        for z in 0..16 {
+            seq.serialize_element(&GridRow { data: self.data, z })?;
+        }
+        seq.end()
+    }
+}
+
+#[derive(serde::Serialize)]
+struct TerrainJson<'a> {
+    heights: Grid2D<'a, f32>,
+    block_ids: Grid2D<'a, u16>,
+    block_names: Grid2D<'a, String>,
+    biomes: Grid2D<'a, String>,
+    has_caves: Grid2D<'a, bool>,
+    water_map: Grid2D<'a, bool>,
+    num_waterfalls: usize,
+    num_rivers: usize,
+    min_height: i16,
+    max_height: i16,
+}
+
 /// Build JSON string with terrain heights, block IDs/names, biomes, caves, water data.
 fn build_terrain_json(
     terrain: &crate::terrain::TerrainData,
     waterflow: &WaterflowData,
 ) -> String {
-    use serde_json::json;
-
-    let heights: Vec<Vec<f32>> = (0..16)
-        .map(|z| (0..16).map(|x| terrain.heights[x][z]).collect())
-        .collect();
-
-    let block_ids: Vec<Vec<u16>> = (0..16)
-        .map(|z| (0..16).map(|x| terrain.surface_blocks[x][z]).collect())
-        .collect();
-
-    let block_names: Vec<Vec<&str>> = (0..16)
-        .map(|z| (0..16).map(|x| terrain.surface_block_names[x][z].as_str()).collect())
-        .collect();
-
-    let biomes: Vec<Vec<&str>> = (0..16)
-        .map(|z| (0..16).map(|x| terrain.surface_biomes[x][z].as_str()).collect())
-        .collect();
-
-    let caves: Vec<Vec<bool>> = (0..16)
-        .map(|z| (0..16).map(|x| terrain.has_caves[x][z]).collect())
-        .collect();
-
-    let water: Vec<Vec<bool>> = (0..16)
-        .map(|z| (0..16).map(|x| waterflow.water_map[x][z]).collect())
-        .collect();
-
-    json!({
-        "heights": heights,
-        "block_ids": block_ids,
-        "block_names": block_names,
-        "biomes": biomes,
-        "has_caves": caves,
-        "water_map": water,
-        "num_waterfalls": waterflow.waterfalls.len(),
-        "num_rivers": waterflow.rivers.len(),
-        "min_height": terrain.min_height,
-        "max_height": terrain.max_height,
-    }).to_string()
+    let payload = TerrainJson {
+        heights: Grid2D { data: &terrain.heights },
+        block_ids: Grid2D {
+            data: &terrain.surface_blocks,
+        },
+        block_names: Grid2D {
+            data: &terrain.surface_block_names,
+        },
+        biomes: Grid2D {
+            data: &terrain.surface_biomes,
+        },
+        has_caves: Grid2D {
+            data: &terrain.has_caves,
+        },
+        water_map: Grid2D {
+            data: &waterflow.water_map,
+        },
+        num_waterfalls: waterflow.waterfalls.len(),
+        num_rivers: waterflow.rivers.len(),
+        min_height: terrain.min_height,
+        max_height: terrain.max_height,
+    };
+    serde_json::to_string(&payload).expect("terrain JSON serialization failed")
 }
 
 /// Render multiple chunks with neighbor-aware edge blending.
@@ -258,7 +292,7 @@ pub fn render_region_chunks(
     // both reuse these results instead of recomputing them per chunk.
     let prepared: Vec<_> = chunks
         .par_iter()
-        .map(|chunk| (extract_terrain(chunk, categories), find_water(chunk, categories)))
+        .map(|chunk| extract_terrain_and_water(chunk, categories))
         .collect();
 
     chunks
@@ -333,5 +367,45 @@ mod tests {
         assert_eq!(image.get_pixel(16, 0), &image::Rgb([0, 0, 0]));
         assert_eq!(image.get_pixel(240, 240), &image::Rgb([0, 255, 0]));
         assert_eq!(image.get_pixel(255, 255), &image::Rgb([0, 255, 0]));
+    }
+
+    #[test]
+    fn terrain_json_keeps_z_x_order() {
+        use crate::terrain::TerrainData;
+        use crate::waterflow::WaterflowData;
+
+        let mut terrain = TerrainData {
+            heights: [[0.0; 16]; 16],
+            surface_blocks: [[0; 16]; 16],
+            surface_block_names: std::array::from_fn(|_| std::array::from_fn(|_| String::new())),
+            has_caves: [[false; 16]; 16],
+            surface_biomes: std::array::from_fn(|_| std::array::from_fn(|_| String::new())),
+            min_height: 0,
+            max_height: 0,
+        };
+        terrain.heights[1][2] = 42.0;
+        terrain.surface_blocks[1][2] = 7;
+        terrain.surface_block_names[1][2] = "stone".to_string();
+        terrain.surface_biomes[1][2] = "plains".to_string();
+        terrain.has_caves[1][2] = true;
+
+        let mut waterflow = WaterflowData {
+            rivers: Vec::new(),
+            waterfalls: Vec::new(),
+            water_map: [[false; 16]; 16],
+        };
+        waterflow.water_map[1][2] = true;
+
+        let value: serde_json::Value =
+            serde_json::from_str(&build_terrain_json(&terrain, &waterflow)).expect("valid JSON");
+
+        assert_eq!(value["heights"][2][1], 42.0);
+        assert_eq!(value["block_ids"][2][1], 7);
+        assert_eq!(value["block_names"][2][1], "stone");
+        assert_eq!(value["biomes"][2][1], "plains");
+        assert_eq!(value["has_caves"][2][1], true);
+        assert_eq!(value["water_map"][2][1], true);
+        assert_eq!(value["num_waterfalls"], 0);
+        assert_eq!(value["num_rivers"], 0);
     }
 }
