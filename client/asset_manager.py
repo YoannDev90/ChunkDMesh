@@ -205,12 +205,13 @@ class AssetManager:
         """
         mods_dir = dest or self.work_dir / "server" / "mods"
         mods_dir.mkdir(parents=True, exist_ok=True)
+        mods_root = mods_dir.resolve()
 
         print(f"Extracting mods to {mods_dir}...")
         with zipfile.ZipFile(zip_path, "r") as zf:
             for info in zf.infolist():
-                target = (mods_dir / info.filename).resolve()
-                if not str(target).startswith(str(mods_dir.resolve())):
+                target = (mods_root / info.filename).resolve()
+                if not target.is_relative_to(mods_root):
                     raise RuntimeError(f"Path traversal blocked: {info.filename}")
             zf.extractall(mods_dir)
 
