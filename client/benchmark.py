@@ -92,8 +92,9 @@ class BenchmarkRunner:
 
         rcon_port = 25575
 
+        rcon = None
         try:
-            from rcon_client import RCONConnection
+            from rcon_client import ChunkyController, RCONConnection
 
             rcon = RCONConnection("127.0.0.1", port=rcon_port, password=rcon_password)
             if not rcon.connect(retries=10, delay=2.0):
@@ -106,18 +107,38 @@ class BenchmarkRunner:
                     "duration_seconds": 0.0,
                     "chunks_generated": 0,
                 }
-            rcon.run("chunky", "start", dimension, "0", "0", str(radius))
+            chunky = ChunkyController(rcon)
+            start_resp = chunky.start(
+                world="world",
+                dimension=dimension,
+                center_x=0,
+                center_z=0,
+                radius=radius,
+                shape="square",
+            )
+            if "confirm" in start_resp.lower():
+                rcon.run("chunky", "confirm")
+                start_resp = chunky.start(
+                    world="world",
+                    dimension=dimension,
+                    center_x=0,
+                    center_z=0,
+                    radius=radius,
+                    shape="square",
+                )
+            if any(marker in start_resp.lower() for marker in ("unknown", "not running", "error")):
+                raise RuntimeError(f"Chunky did not start: {start_resp}")
 
             gen_start = time.time()
             time.sleep(1)
             while True:
-                resp = rcon.run("chunky progress")
+                resp = chunky.status()
                 if "not running" in resp.lower() or "done" in resp.lower():
                     break
                 time.sleep(0.5)
                 elapsed = time.time() - gen_start
                 if elapsed > 120:
-                    rcon.run("chunky cancel")
+                    chunky.cancel()
                     break
 
             gen_duration = time.time() - gen_start
@@ -130,11 +151,13 @@ class BenchmarkRunner:
             gen_duration = 0
             total_chunks = 0
         finally:
-            proc.stdin.write("stop\n")
-            proc.stdin.flush()
+            if rcon is not None:
+                rcon.disconnect()
             try:
+                proc.stdin.write("stop\n")
+                proc.stdin.flush()
                 proc.wait(timeout=15)
-            except subprocess.TimeoutExpired:
+            except (BrokenPipeError, OSError, subprocess.TimeoutExpired):
                 proc.kill()
 
         result = {
