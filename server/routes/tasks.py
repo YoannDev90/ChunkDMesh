@@ -6,7 +6,7 @@ import hashlib
 import logging
 
 import zstd
-from anyio import open_file
+from anyio import open_file, to_thread
 from config import Config
 from constants import sanitize_filename
 from db import Batch, Validation, get_db_session
@@ -145,7 +145,7 @@ async def submit_tasks(
             .limit(1)
         )
         v = v_result.scalar_one_or_none()
-        actual_hash = v.file_hash if v else storage.get_mca_hash(expected_filename)
+        actual_hash = v.file_hash if v else await to_thread.run_sync(storage.get_mca_hash, expected_filename)
 
         if actual_hash is None:
             raise HTTPException(status_code=400, detail=f"Region file {expected_filename} has not been uploaded")

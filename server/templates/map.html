@@ -243,8 +243,9 @@
                         color, weight: 1, fillOpacity: 0.05, interactive: false,
                     }).addTo(regionOverlay);
                 }
-                if (!data.has_more || !(data.regions || []).length) break;
-                offset += pageSize;
+                const page = data.regions || [];
+                if (!data.has_more || !page.length) break;
+                offset += page.length;
             }
         } catch (e) {}
     }
