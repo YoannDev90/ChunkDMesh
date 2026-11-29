@@ -80,31 +80,29 @@ async def _claim_task(client_id: int, config, max_assign: int):
         world = await _get_or_create_world(session, config)
 
         count_subq = (
-            select(Batch.region_x, Batch.region_z, Batch.id.label("batch_id"))
+            select(func.count(Batch.id))
             .where(
                 Batch.world_id == world.id,
+                Batch.region_x == Task.region_x,
+                Batch.region_z == Task.region_z,
                 Batch.status.in_(["assigned", "working", "completed", "validated"]),
             )
-            .subquery()
+            .correlate(Task)
+            .scalar_subquery()
         )
 
-        task_counts = (
+        task_query = (
             select(
                 Task.region_x,
                 Task.region_z,
-                func.count(count_subq.c.batch_id).label("assignment_count"),
+                count_subq.label("assignment_count"),
             )
-            .outerjoin(
-                count_subq,
-                (Task.region_x == count_subq.c.region_x) & (Task.region_z == count_subq.c.region_z),
-            )
-            .group_by(Task.id)
-            .having(func.count(count_subq.c.batch_id) < max_assign)
-            .order_by(Task.region_x * Task.region_x + Task.region_z * Task.region_z)
+            .where(count_subq < max_assign)
+            .order_by(Task.id)
             .limit(1)
         )
 
-        rows = (await session.execute(task_counts)).all()
+        rows = (await session.execute(task_query)).all()
         if not rows:
             raise ValueError("No available tasks")
 

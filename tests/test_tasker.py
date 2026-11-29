@@ -77,3 +77,18 @@ async def test_verification_slots_share_the_region(monkeypatch):
     async with get_db_session() as session:
         batches = (await session.execute(select(Batch))).scalars().all()
     assert {b.assignment_slot for b in batches} == {0, 1}
+
+
+async def test_claim_moves_to_next_task_when_slots_are_full(monkeypatch):
+    class VerificationConfig(FakeConfig):
+        verification = True
+
+    monkeypatch.setattr(tasker, "Config", lambda *a, **k: VerificationConfig())
+    await _create_tasks([(0, 0), (1, 0)])
+    clients = await _create_clients(3)
+
+    results = await asyncio.gather(*[tasker.attribute_tasks_to_client(c) for c in clients])
+
+    regions = [tuple(result[1][0]) for result in results]
+    assert regions.count((0, 0)) == 2
+    assert regions.count((1, 0)) == 1
