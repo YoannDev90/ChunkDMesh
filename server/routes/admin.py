@@ -8,7 +8,7 @@ from pathlib import Path
 
 from assembler import RegionAssembler
 from config import Config
-from constants import sanitize_filename
+from constants import MAX_TASK_RETRIES, sanitize_filename
 from db import Batch, Task, Validation, World, get_db_session
 from exporter import ExportManager
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -313,6 +313,39 @@ async def reset_tasks(request: Request, token_data: dict = Depends(require_admin
     config = Config()
     await fill_tasks_table(config)
     return JSONResponse({"status": "reset"})
+
+
+@router.post("/admin/batches/{batch_id}/cancel")
+async def cancel_batch(batch_id: int, token_data: dict = Depends(require_admin)):
+    """Stop a batch and leave its region out of future claims."""
+    async with get_db_session() as session:
+        result = await session.execute(
+            update(Batch)
+            .where(
+                Batch.id == batch_id,
+                Batch.status.in_(["pending", "assigned", "working", "hash_error"]),
+            )
+            .values(status="failed", assigned_to=None, retry_count=MAX_TASK_RETRIES)
+        )
+        await session.commit()
+    if not result.rowcount:
+        raise HTTPException(status_code=404, detail="Active batch not found")
+    return JSONResponse({"status": "cancelled", "batch_id": batch_id})
+
+
+@router.post("/admin/batches/{batch_id}/retry")
+async def retry_batch(batch_id: int, token_data: dict = Depends(require_admin)):
+    """Requeue a failed or hash-error batch immediately."""
+    async with get_db_session() as session:
+        result = await session.execute(
+            update(Batch)
+            .where(Batch.id == batch_id, Batch.status.in_(["failed", "hash_error"]))
+            .values(status="pending", assigned_to=None, retry_count=0)
+        )
+        await session.commit()
+    if not result.rowcount:
+        raise HTTPException(status_code=404, detail="Failed batch not found")
+    return JSONResponse({"status": "queued", "batch_id": batch_id})
 
 
 @router.post("/admin/compact")

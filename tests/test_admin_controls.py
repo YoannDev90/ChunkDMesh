@@ -173,3 +173,25 @@ def test_list_worlds(api_client):
     assert resp.status_code == 200
     assert resp.json()["worlds"][0]["name"] == "controls-world"
     assert resp.json()["worlds"][0]["batches"] == 1
+
+
+async def test_cancel_and_retry_batch(api_client):
+    async def seed():
+        async with get_db_session() as session:
+            world = World(name="controls-world", seed=1)
+            session.add(world)
+            await session.flush()
+            batch = Batch(world_id=world.id, region_x=0, region_z=0, status="working")
+            session.add(batch)
+            await session.commit()
+            return batch.id
+
+    batch_id = await seed()
+    assert api_client.post(f"/admin/batches/{batch_id}/cancel", headers=_headers()).status_code == 200
+    assert api_client.post(f"/admin/batches/{batch_id}/cancel", headers=_headers()).status_code == 404
+    assert api_client.post(f"/admin/batches/{batch_id}/retry", headers=_headers()).status_code == 200
+
+    async with get_db_session() as session:
+        batch = (await session.execute(select(Batch).where(Batch.id == batch_id))).scalar_one()
+    assert batch.status == "pending"
+    assert batch.retry_count == 0
