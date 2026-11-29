@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import logging
+import shutil
+import tarfile
+import tempfile
+from pathlib import Path
 
 import zstd
 from anyio import open_file, to_thread
@@ -16,7 +21,7 @@ from pydantic import BaseModel
 from routes.auth import verify_token
 from s3_storage import create_storage_from_env
 from sqlalchemy import select
-from storage_manager import ChunkStorage
+from storage_manager import WORLD_META_DIR, ChunkStorage
 from tasker import attribute_tasks_to_client
 
 logger = logging.getLogger(__name__)
@@ -25,6 +30,8 @@ router = APIRouter(prefix="/tasks", tags=["tasks"])
 
 _ZSTD_MAX_RATIO = 16
 _MAX_UPLOAD_BYTES = 1024 * 1024 * 1024
+_MAX_METADATA_BYTES = 512 * 1024 * 1024
+_MAX_METADATA_UNPACKED_BYTES = 2 * 1024 * 1024 * 1024
 
 
 async def _stream_to_storage(request: Request, storage: ChunkStorage, filename: str) -> tuple[str, int, int]:
@@ -265,6 +272,49 @@ async def submit_tasks(
                 logger.error("S3 upload failed: batch=%s error=%s", batch_id, e)
 
     return JSONResponse({"status": final_status, "batch_id": batch_id, "results": results})
+
+
+@router.put("/world/metadata")
+async def upload_world_metadata(request: Request, token_data: dict = Depends(verify_token)):
+    """Receive a tar.gz of non-region world files (level.dat, data, entities, poi, DIM*)."""
+    body = await request.body()
+    if len(body) > _MAX_METADATA_BYTES:
+        raise HTTPException(status_code=413, detail="World metadata archive too large")
+
+    world_name = Config().world_name
+    try:
+        safe_world = sanitize_filename(world_name)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail="Invalid world name") from err
+
+    WORLD_META_DIR.mkdir(parents=True, exist_ok=True)
+    temp_dir = Path(tempfile.mkdtemp(prefix=".metadata-", dir=WORLD_META_DIR))
+    try:
+        with tarfile.open(fileobj=io.BytesIO(body), mode="r:gz") as archive:
+            members = archive.getmembers()
+            unpacked = sum(member.size for member in members if member.isfile())
+            if unpacked > _MAX_METADATA_UNPACKED_BYTES:
+                raise HTTPException(status_code=413, detail="World metadata expands too large")
+            for member in members:
+                member_path = Path(member.name)
+                if member_path.is_absolute() or ".." in member_path.parts or "region" in member_path.parts:
+                    raise HTTPException(status_code=400, detail=f"Invalid metadata path: {member.name}")
+                if member.issym() or member.islnk():
+                    raise HTTPException(status_code=400, detail=f"Links are not allowed: {member.name}")
+            archive.extractall(temp_dir, filter="data" if hasattr(tarfile, "data_filter") else None)
+
+        destination = WORLD_META_DIR / safe_world
+        shutil.rmtree(destination, ignore_errors=True)
+        temp_dir.replace(destination)
+    except HTTPException:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
+    except (tarfile.TarError, OSError) as err:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise HTTPException(status_code=400, detail=f"Invalid world metadata archive: {err}") from err
+
+    logger.info("world metadata received: world=%s files=%s bytes=%s", safe_world, len(members), len(body))
+    return JSONResponse({"status": "received", "world": safe_world, "files": len(members)})
 
 
 @router.put("/upload/{batch_id}")

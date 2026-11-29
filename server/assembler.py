@@ -1,9 +1,10 @@
 import logging
+import shutil
 from pathlib import Path
 
 from db import Batch, World, get_db_session
 from sqlalchemy import select
-from storage_manager import REGIONS_DIR
+from storage_manager import REGIONS_DIR, WORLD_META_DIR
 
 logger = logging.getLogger(__name__)
 
@@ -24,14 +25,28 @@ class RegionAssembler:
         exports_dir: Path = EXPORTS_DIR,
         regions_dir: Path = REGIONS_DIR,
         verification: bool = False,
+        dimension: str = "overworld",
+        metadata_dir: Path | None = None,
     ):
         """Initialize assembler for given world name."""
         self.world_name = world_name
         self.exports_dir = exports_dir
         self.regions_dir = regions_dir
         self.verification = verification
+        self.dimension = dimension
+        self.metadata_dir = metadata_dir if metadata_dir is not None else WORLD_META_DIR / world_name
         self.world_dir = exports_dir / world_name
-        self.region_dir = self.world_dir / "world" / "region"
+        self.world_root = self.world_dir / "world"
+        self.region_dir = self.world_root / self._dimension_subdir(dimension) / "region"
+
+    @staticmethod
+    def _dimension_subdir(dimension: str) -> str:
+        """Map a Chunky dimension name to its Minecraft world subdirectory."""
+        if dimension in ("nether", "the_nether", "minecraft:the_nether"):
+            return "DIM-1"
+        if dimension in ("end", "the_end", "minecraft:the_end"):
+            return "DIM1"
+        return ""
 
     async def _expected_filenames(self) -> set[str]:
         """Return the region filenames that are valid for this world."""
@@ -56,6 +71,9 @@ class RegionAssembler:
         expected = await self._expected_filenames()
         self.region_dir.mkdir(parents=True, exist_ok=True)
 
+        if self.metadata_dir.exists():
+            shutil.copytree(self.metadata_dir, self.world_root, dirs_exist_ok=True)
+
         # Drop files that are no longer part of the validated set.
         for stale in self.region_dir.glob("*.mca"):
             if stale.name not in expected:
@@ -78,8 +96,6 @@ class RegionAssembler:
                 dest.hardlink_to(source)
             except OSError:
                 try:
-                    import shutil
-
                     shutil.copy2(source, dest)
                 except Exception as e:
                     errors.append(f"{filename}: {e}")

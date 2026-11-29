@@ -95,3 +95,63 @@ async def test_stale_export_files_are_removed(tmp_path):
     await assembler.assemble()
 
     assert "r.9.9.mca" not in _assembled_names(tmp_path / "exports")
+
+
+async def test_metadata_is_copied_into_export(tmp_path):
+    await _seed_batches()
+    regions_dir = tmp_path / "regions"
+    _write_regions(regions_dir)
+    metadata_dir = tmp_path / "metadata"
+    metadata_dir.mkdir()
+    (metadata_dir / "level.dat").write_bytes(b"level")
+    (metadata_dir / "data").mkdir()
+    (metadata_dir / "data" / "idcounts.dat").write_bytes(b"data")
+
+    assembler = RegionAssembler(
+        "assemble-world",
+        exports_dir=tmp_path / "exports",
+        regions_dir=regions_dir,
+        metadata_dir=metadata_dir,
+    )
+    await assembler.assemble()
+
+    world_root = tmp_path / "exports" / "assemble-world" / "world"
+    assert (world_root / "level.dat").read_bytes() == b"level"
+    assert (world_root / "data" / "idcounts.dat").read_bytes() == b"data"
+
+
+async def test_nether_regions_are_assembled_in_dimension_dir(tmp_path):
+    await _seed_batches()
+    regions_dir = tmp_path / "regions"
+    _write_regions(regions_dir)
+
+    assembler = RegionAssembler(
+        "assemble-world",
+        exports_dir=tmp_path / "exports",
+        regions_dir=regions_dir,
+        dimension="nether",
+        metadata_dir=tmp_path / "missing",
+    )
+    await assembler.assemble()
+
+    region_dir = tmp_path / "exports" / "assemble-world" / "world" / "DIM-1" / "region"
+    assert {path.name for path in region_dir.glob("*.mca")} == {"r.0.0.mca", "r.2.2.mca"}
+
+
+async def test_export_archive_contains_metadata_and_regions(tmp_path):
+    from exporter import ExportManager
+
+    world_dir = tmp_path / "exports" / "assemble-world"
+    region_dir = world_dir / "world" / "region"
+    region_dir.mkdir(parents=True)
+    (region_dir / "r.0.0.mca").write_bytes(b"region")
+    (world_dir / "world" / "level.dat").write_bytes(b"level")
+
+    archive = ExportManager("assemble-world", exports_dir=tmp_path / "exports").export()
+
+    import tarfile
+
+    with tarfile.open(archive, "r:gz") as tar:
+        names = set(tar.getnames())
+    assert "assemble-world/world/region/r.0.0.mca" in names
+    assert "assemble-world/world/level.dat" in names

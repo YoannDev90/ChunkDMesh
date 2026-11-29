@@ -10,6 +10,7 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 REGIONS_DIR = Path(__file__).resolve().parent.parent / "data" / "regions"
+WORLD_META_DIR = Path(__file__).resolve().parent.parent / "data" / "world_meta"
 
 
 class ChunkStorage:

@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 import struct
+import tarfile
+import tempfile
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
@@ -134,6 +136,41 @@ class RegionUploader:
                     raise
                 time.sleep(2 ** (attempt - 1))
         raise RuntimeError("unreachable")
+
+    @staticmethod
+    def _metadata_filter(tarinfo):
+        """Keep world metadata while excluding region files already uploaded."""
+        parts = Path(tarinfo.name).parts
+        if "region" in parts or tarinfo.name.endswith("session.lock"):
+            return None
+        return tarinfo
+
+    def upload_world_metadata(self, server_dir: Path) -> dict:
+        """Upload level.dat, data, entities, poi and DIM* files as one tar.gz."""
+        world_dir = server_dir / "world"
+        if not world_dir.exists():
+            raise FileNotFoundError(f"World directory not found: {world_dir}")
+
+        with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as temp_file:
+            archive_path = Path(temp_file.name)
+        try:
+            with tarfile.open(archive_path, "w:gz") as archive:
+                for entry in ("level.dat", "data", "entities", "poi", "DIM-1", "DIM1", "datapacks"):
+                    path = world_dir / entry
+                    if path.exists():
+                        archive.add(path, arcname=entry, filter=self._metadata_filter)
+
+            with archive_path.open("rb") as body:
+                resp = self._client.put(
+                    f"{self.server_url}/tasks/world/metadata",
+                    content=body,
+                    headers={**self.headers, "Content-Type": "application/gzip"},
+                    timeout=300,
+                )
+            resp.raise_for_status()
+            return resp.json()
+        finally:
+            archive_path.unlink(missing_ok=True)
 
     def report_failure(self, batch_id: int, reason: str) -> dict:
         """Report a failed batch so the server can requeue it."""

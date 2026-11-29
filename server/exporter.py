@@ -24,9 +24,8 @@ class ExportManager:
         if not self.world_dir.exists():
             raise FileNotFoundError(f"World directory not found: {self.world_dir}")
 
-        region_dir = self.world_dir / "world" / "region"
-        if not region_dir.exists() or not list(region_dir.glob("*.mca")):
-            raise FileNotFoundError("No .mca files found in world/region/")
+        if not list(self.world_dir.rglob("*.mca")):
+            raise FileNotFoundError("No .mca files found in the exported world")
 
         timestamp = int(time.time())
         archive_name = f"{self.world_name}_{timestamp}.tar.gz"
@@ -35,9 +34,11 @@ class ExportManager:
         logger.info("Creating archive: %s", archive_path)
 
         with tarfile.open(archive_path, "w:gz") as tar:
-            for mca_file in sorted(region_dir.glob("*.mca")):
-                arcname = f"{self.world_name}/world/region/{mca_file.name}"
-                tar.add(mca_file, arcname=arcname)
+            for world_file in sorted(self.world_dir.rglob("*")):
+                if not world_file.is_file():
+                    continue
+                arcname = f"{self.world_name}/{world_file.relative_to(self.world_dir).as_posix()}"
+                tar.add(world_file, arcname=arcname)
 
         size_mb = archive_path.stat().st_size / (1024 * 1024)
         logger.info("Archive created: %s (%.2f MB)", archive_path, size_mb)

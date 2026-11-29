@@ -140,7 +140,7 @@ async def admin_stats(request: Request):
 async def get_progress(request: Request):
     """Return assembly progress and batch status counts."""
     config = Config()
-    assembler = RegionAssembler(config.world_name, verification=config.verification)
+    assembler = RegionAssembler(config.world_name, verification=config.verification, dimension=config.dimension)
     progress = assembler.get_progress()
 
     async with get_db_session() as session:
@@ -158,7 +158,7 @@ async def get_progress(request: Request):
 async def get_progress_partial(request: Request):
     """Return HTML partial for progress stats."""
     config = Config()
-    assembler = RegionAssembler(config.world_name, verification=config.verification)
+    assembler = RegionAssembler(config.world_name, verification=config.verification, dimension=config.dimension)
     progress = assembler.get_progress()
 
     async with get_db_session() as session:
@@ -187,7 +187,7 @@ async def get_progress_partial(request: Request):
 async def assemble_world(request: Request, token_data: dict = Depends(require_admin)):
     """Trigger region assembly from flat storage to export dir."""
     config = Config()
-    assembler = RegionAssembler(config.world_name, verification=config.verification)
+    assembler = RegionAssembler(config.world_name, verification=config.verification, dimension=config.dimension)
     result = await assembler.assemble()
     return JSONResponse({**result, **assembler.get_progress()})
 

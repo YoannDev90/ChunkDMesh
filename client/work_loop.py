@@ -168,6 +168,12 @@ def run_work_loop(
             log_fn,
         ):
             _report_failure(uploader, batch_id, "region upload or hash submission failed", log_fn)
+        else:
+            try:
+                metadata = uploader.upload_world_metadata(server_dir)
+                log_fn("🗂️ ", f"World metadata uploaded ({metadata.get('files', 0)} files)")
+            except Exception as e:
+                log_fn("⚠️ ", f"World metadata upload failed: {e}")
 
         set_status_fn("idle", "Waiting for next task")
 
