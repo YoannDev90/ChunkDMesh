@@ -29,6 +29,9 @@ class ChunkyPattern(enum.Enum):
     SPIRAL = "spiral"
 
 
+SUPPORTED_CHUNK_FORMATS = {"sha256", "raw", "zlib", "zstd"}
+
+
 class ChunkyDimension(enum.Enum):
     """Minecraft dimension types supported by Chunky."""
 
@@ -127,6 +130,8 @@ class Config:
         self.pattern: str = (self._clean_str(self.config.get("pattern")) or "regions").lower()
         self.max_clients: int = self._coerce_int(self.config.get("max_clients"), 100)
         self.chunk_format: str = (self._clean_str(self.config.get("chunk_format")) or "sha256").lower()
+        if self.chunk_format not in SUPPORTED_CHUNK_FORMATS:
+            self.chunk_format = "sha256"
         self.verification: bool = self._coerce_bool(self.config.get("verification"), False)
         self.use_spawn_as_center: bool = False
 

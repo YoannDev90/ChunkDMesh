@@ -72,6 +72,14 @@ def test_max_clients_is_clamped(tmp_path):
     assert config.max_clients == 100
 
 
+def test_unknown_chunk_format_falls_back_to_sha256(tmp_path):
+    assert Config(str(_write_config(tmp_path, chunk_format="brotli"))).chunk_format == "sha256"
+
+
+def test_chunk_format_is_lowercased(tmp_path):
+    assert Config(str(_write_config(tmp_path, chunk_format="ZLIB"))).chunk_format == "zlib"
+
+
 def test_zero_seed_is_preserved(tmp_path):
     config = Config(str(_write_config(tmp_path, seed=0)))
     assert config.seed == 0.0

@@ -8,6 +8,7 @@ import logging
 import shutil
 import tarfile
 import tempfile
+import zlib
 from pathlib import Path
 
 import zstd
@@ -60,6 +61,16 @@ async def _stream_to_storage(request: Request, storage: ChunkStorage, filename: 
         return sha256, raw_size, size
     finally:
         raw_tmp.unlink(missing_ok=True)
+
+
+def _safe_zlib_decompress(body: bytes, max_decompressed: int) -> bytes:
+    """Decompress zlib data with ratio-based OOM guard."""
+    if len(body) * _ZSTD_MAX_RATIO > max_decompressed:
+        raise HTTPException(status_code=413, detail="Compressed payload expands too far")
+    try:
+        return zlib.decompress(body)
+    except zlib.error as err:
+        raise HTTPException(status_code=400, detail="Invalid zlib payload") from err
 
 
 def _safe_decompress(body: bytes, max_decompressed: int) -> bytes:
@@ -367,13 +378,21 @@ async def upload_chunks(batch_id: int, request: Request, token_data: dict = Depe
 
     storage = ChunkStorage()
     _enforce_storage_quota(storage)
-    if request.headers.get("X-Content-Encoding", "").lower() == "identity":
+    encoding = request.headers.get("X-Content-Encoding", "").lower()
+    if encoding == "identity":
         sha256_hash, raw_size, compressed_size = await _stream_to_storage(request, storage, filename)
-    else:
+    elif encoding == "zlib":
         chunk_data = await request.body()
-        decompressed_data = _safe_decompress(chunk_data, max_decompressed=1024 * 1024 * 1024)
+        decompressed_data = _safe_zlib_decompress(chunk_data, max_decompressed=_MAX_UPLOAD_BYTES)
         sha256_hash, raw_size = storage.write_mca(filename, decompressed_data)
         compressed_size = len(chunk_data)
+    elif encoding in ("", "zstd"):
+        chunk_data = await request.body()
+        decompressed_data = _safe_decompress(chunk_data, max_decompressed=_MAX_UPLOAD_BYTES)
+        sha256_hash, raw_size = storage.write_mca(filename, decompressed_data)
+        compressed_size = len(chunk_data)
+    else:
+        raise HTTPException(status_code=415, detail=f"Unsupported content encoding: {encoding}")
 
     async with get_db_session() as session:
         existing = await session.execute(

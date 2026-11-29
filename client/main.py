@@ -246,7 +246,7 @@ def main(
     set_status("ready")
     from uploader import RegionUploader
 
-    uploader = RegionUploader(SERVER_URL, token)
+    uploader = RegionUploader(SERVER_URL, token, chunk_format=config.get("chunk_format", "sha256"))
 
     # Initialize client-side tile generator (mcmap)
     tiler = None

@@ -41,7 +41,7 @@ Edit [`server/config/world_config.json5`](/server/config/world_config.json5):
   shape: "square",            // "square", "circle", "diamond"
   pattern: "regions",         // "regions", "loop"
   max_clients: NaN,           // no limit
-  chunk_format: "sha256",
+  chunk_format: "sha256",     // upload encoding: sha256/raw, zlib, or zstd
   verification: false,        // double-generation integrity check
 }
 ```

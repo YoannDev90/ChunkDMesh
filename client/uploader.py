@@ -6,6 +6,7 @@ import struct
 import tarfile
 import tempfile
 import time
+import zlib
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
@@ -14,15 +15,17 @@ import zstd
 
 _BATCH_SIZE = 50
 _UPLOAD_WORKERS = 4
+_SUPPORTED_CHUNK_FORMATS = {"sha256", "raw", "zlib", "zstd"}
 
 
 class RegionUploader:
     """Handles .mca file upload, hashing, and tile upload to server."""
 
-    def __init__(self, server_url: str, token: str):
+    def __init__(self, server_url: str, token: str, chunk_format: str = "sha256"):
         self.server_url = server_url.rstrip("/")
         self.token = token
         self.headers = {"Authorization": f"Bearer {token}"}
+        self.chunk_format = chunk_format.lower() if chunk_format.lower() in _SUPPORTED_CHUNK_FORMATS else "sha256"
         self._client = httpx.Client(follow_redirects=True, timeout=120)
 
     def close(self) -> None:
@@ -81,30 +84,40 @@ class RegionUploader:
                 hasher.update(chunk)
                 yield chunk
 
-    def upload_file(self, batch_id: int, mca_path: Path, attempts: int = 3) -> dict:
-        """Stream an uncompressed .mca file to the server while hashing it.
+    def _encode_upload(self, mca_path: Path) -> tuple[bytes | None, str, str]:
+        """Return (body, content_encoding, sha256); identity is streamed."""
+        if self.chunk_format in ("sha256", "raw"):
+            return None, "identity", ""
+        raw = mca_path.read_bytes()
+        sha256 = hashlib.sha256(raw).hexdigest()
+        if self.chunk_format == "zlib":
+            return zlib.compress(raw, 6), "zlib", sha256
+        return self.compress_zstd(raw), "zstd", sha256
 
-        .mca files already use per-chunk zlib compression, so zstd buys little
-        here. Streaming avoids loading the whole region into memory.
-        """
+    def upload_file(self, batch_id: int, mca_path: Path, attempts: int = 3) -> dict:
+        """Upload a .mca file using the configured chunk format."""
         for attempt in range(1, attempts + 1):
-            hasher = hashlib.sha256()
+            body, encoding, client_hash = self._encode_upload(mca_path)
+            hasher = None
+            if body is None:
+                hasher = hashlib.sha256()
+                body = self._iter_file(mca_path, hasher)
             try:
                 resp = self._client.put(
                     f"{self.server_url}/tasks/upload/{batch_id}",
-                    content=self._iter_file(mca_path, hasher),
+                    content=body,
                     headers={
                         **self.headers,
                         "Content-Type": "application/octet-stream",
-                        "Content-Encoding": "identity",
-                        "X-Content-Encoding": "identity",
+                        "Content-Encoding": encoding,
+                        "X-Content-Encoding": encoding,
                         "X-Filename": mca_path.name,
                     },
                     timeout=120,
                 )
                 resp.raise_for_status()
                 result = resp.json()
-                result["client_hash"] = hasher.hexdigest()
+                result["client_hash"] = hasher.hexdigest() if hasher else client_hash
                 return result
             except (httpx.HTTPError, OSError):
                 if attempt == attempts:

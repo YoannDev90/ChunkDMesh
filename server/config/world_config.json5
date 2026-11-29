@@ -11,6 +11,6 @@
   shape: "square", // Chunky default
   pattern: "regions", // Chunky default
   max_clients: NaN, // No limit 
-  chunk_format: "sha256", // Could be "sha256", "zlib", "raw"
+  chunk_format: "sha256", // Upload encoding: "sha256"/"raw", "zlib", or "zstd"
   verification: false,  // Whether to verify chunk integrity on upload
 }

@@ -2,6 +2,7 @@
 
 import datetime
 import hashlib
+import zlib
 
 import jwt
 import pytest
@@ -125,3 +126,36 @@ async def test_legacy_zstd_upload_still_works(api_client, monkeypatch, tmp_path)
 
     assert resp.status_code == 200
     assert (tmp_path / "r.0.0.mca").read_bytes() == data
+
+
+async def test_zlib_upload(api_client, monkeypatch, tmp_path):
+    from routes import tasks
+
+    monkeypatch.setattr(tasks, "ChunkStorage", lambda: ChunkStorage(tmp_path))
+    batch_id, client_id = await _seed_batch()
+    data = b"zlib-region" * 1000
+
+    resp = api_client.put(
+        f"/tasks/upload/{batch_id}",
+        content=zlib.compress(data),
+        headers=await _upload_headers(client_id, **{"X-Content-Encoding": "zlib"}),
+    )
+
+    assert resp.status_code == 200
+    assert resp.json()["hash"] == hashlib.sha256(data).hexdigest()
+    assert (tmp_path / "r.0.0.mca").read_bytes() == data
+
+
+async def test_unsupported_encoding_is_rejected(api_client, monkeypatch, tmp_path):
+    from routes import tasks
+
+    monkeypatch.setattr(tasks, "ChunkStorage", lambda: ChunkStorage(tmp_path))
+    batch_id, client_id = await _seed_batch()
+
+    resp = api_client.put(
+        f"/tasks/upload/{batch_id}",
+        content=b"data",
+        headers=await _upload_headers(client_id, **{"X-Content-Encoding": "brotli"}),
+    )
+
+    assert resp.status_code == 415

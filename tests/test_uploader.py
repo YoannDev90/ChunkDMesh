@@ -5,6 +5,7 @@ import json
 import struct
 import threading
 import time
+import zlib
 
 import httpx
 import zstd
@@ -103,3 +104,25 @@ def test_upload_tiles_batch_keeps_several_batches_in_flight(tmp_path):
     assert result == {"uploaded": 120, "errors": []}
     assert request_count == 3
     assert max_in_flight > 1
+
+
+def test_zlib_chunk_format_compresses_and_hashes_raw_bytes(tmp_path):
+    data = b"region-data" * 200_000
+    path = tmp_path / "r.0.0.mca"
+    path.write_bytes(data)
+    expected_hash = hashlib.sha256(data).hexdigest()
+
+    def handler(request):
+        assert request.headers["X-Content-Encoding"] == "zlib"
+        assert zlib.decompress(request.content) == data
+        return httpx.Response(200, json={"status": "received", "hash": expected_hash})
+
+    uploader = RegionUploader("http://server", "token", chunk_format="zlib")
+    uploader._client.close()
+    uploader._client = httpx.Client(transport=httpx.MockTransport(handler))
+    try:
+        result = uploader.upload_file(7, path)
+    finally:
+        uploader.close()
+
+    assert result["client_hash"] == expected_hash
