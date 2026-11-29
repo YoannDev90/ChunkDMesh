@@ -41,42 +41,37 @@ def _encode_string(s: str) -> bytes:
 
 def _encode_list(items: list) -> bytes:
     """Bencode-encode a list."""
-    result = b"l"
-    for item in items:
-        if isinstance(item, bytes):
-            result += item
-        elif isinstance(item, int):
-            result += _encode_int(item)
-        elif isinstance(item, str):
-            result += _encode_string(item)
-        elif isinstance(item, list):
-            result += _encode_list(item)
-        elif isinstance(item, dict):
-            result += _encode_dict(item)
-    result += b"e"
-    return result
+    return b"l" + b"".join(_encode_value(item) for item in items) + b"e"
+
+
+def _key_bytes(key) -> bytes:
+    return key.encode() if isinstance(key, str) else key
 
 
 def _encode_dict(d: dict) -> bytes:
-    """Bencode-encode a dictionary."""
+    """Bencode-encode a dictionary with sorted byte-string keys."""
     result = b"d"
-    for key, value in d.items():
-        if isinstance(key, str):
-            result += _encode_string(key)
-        elif isinstance(key, bytes):
-            result += _encode_bytes(key)
-        if isinstance(value, bytes):
-            result += value
-        elif isinstance(value, int):
-            result += _encode_int(value)
-        elif isinstance(value, str):
-            result += _encode_string(value)
-        elif isinstance(value, list):
-            result += _encode_list(value)
-        elif isinstance(value, dict):
-            result += _encode_dict(value)
-    result += b"e"
-    return result
+    for key, value in sorted(d.items(), key=lambda item: _key_bytes(item[0])):
+        result += _encode_bytes(_key_bytes(key))
+        result += _encode_value(value)
+    return result + b"e"
+
+
+def _encode_value(value) -> bytes:
+    """Bencode-encode any supported value."""
+    if isinstance(value, bytes):
+        return _encode_bytes(value)
+    if isinstance(value, bool):
+        return _encode_int(int(value))
+    if isinstance(value, int):
+        return _encode_int(value)
+    if isinstance(value, str):
+        return _encode_string(value)
+    if isinstance(value, (list, tuple)):
+        return _encode_list(list(value))
+    if isinstance(value, dict):
+        return _encode_dict(value)
+    raise TypeError(f"Cannot bencode {type(value).__name__}")
 
 
 def create_torrent(
