@@ -10,7 +10,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.templating import Jinja2Templates
 
@@ -36,6 +36,10 @@ _OVERVIEW_DEBOUNCE_SECONDS = 30.0
 _OVERVIEW_TILE_CACHE_MAX = 2048
 
 _overview_lock = threading.Lock()
+
+_regions_cache: dict[tuple[object, ...], tuple[float, dict]] = {}
+_REGIONS_CACHE_TTL = 5.0
+_REGIONS_CACHE_MAX = 64
 
 
 def _init_map_generator():
@@ -326,19 +330,62 @@ async def map_viewer(request: Request):
 
 
 @router.get("/admin/map/regions")
-async def map_regions():
-    """Return region batch status data for map overlay."""
+async def map_regions(
+    limit: int = Query(5000, ge=1, le=50000),
+    offset: int = Query(0, ge=0),
+    min_x: int | None = Query(None),
+    max_x: int | None = Query(None),
+    min_z: int | None = Query(None),
+    max_z: int | None = Query(None),
+):
+    """Return a bounded, cached page of region batch statuses."""
     from db import Batch, get_db_session
-    from sqlalchemy import select
+    from sqlalchemy import func, select
+
+    cache_key = (limit, offset, min_x, max_x, min_z, max_z)
+    now = time.monotonic()
+    cached = _regions_cache.get(cache_key)
+    if cached is not None and now - cached[0] < _REGIONS_CACHE_TTL:
+        return JSONResponse(cached[1], headers={"Cache-Control": "public, max-age=5"})
+
+    filters = []
+    if min_x is not None:
+        filters.append(Batch.region_x >= min_x)
+    if max_x is not None:
+        filters.append(Batch.region_x <= max_x)
+    if min_z is not None:
+        filters.append(Batch.region_z >= min_z)
+    if max_z is not None:
+        filters.append(Batch.region_z <= max_z)
 
     try:
         async with get_db_session() as session:
-            result = await session.execute(select(Batch.region_x, Batch.region_z, Batch.status))
+            total = (await session.execute(select(func.count(Batch.id)).where(*filters))).scalar() or 0
+            result = await session.execute(
+                select(Batch.region_x, Batch.region_z, Batch.status)
+                .where(*filters)
+                .order_by(Batch.id)
+                .limit(limit)
+                .offset(offset)
+            )
             rows = result.all()
         regions = [{"region_x": r.region_x, "region_z": r.region_z, "status": r.status} for r in rows]
+        payload = {
+            "regions": regions,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "has_more": offset + len(regions) < total,
+        }
     except Exception:
-        regions = []
-    return JSONResponse({"regions": regions})
+        payload = {"regions": [], "total": 0, "limit": limit, "offset": offset, "has_more": False}
+
+    _regions_cache[cache_key] = (now, payload)
+    if len(_regions_cache) > _REGIONS_CACHE_MAX:
+        oldest = min(_regions_cache, key=lambda key: _regions_cache[key][0])
+        _regions_cache.pop(oldest, None)
+
+    return JSONResponse(payload, headers={"Cache-Control": "public, max-age=5"})
 
 
 @router.get("/admin/map/tile/{zoom}/{x}/{y}.png")

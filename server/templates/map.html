@@ -223,22 +223,28 @@
         if (!regionOverlayVisible) return;
         try {
             regionOverlay.clearLayers();
-            const resp = await fetch(`${API_BASE}/regions`);
-            const data = await resp.json();
-            for (const r of data.regions || []) {
-                if (r.region_x === undefined || r.region_z === undefined) continue;
-                const z1 = r.region_z * 32 * CHUNK_SIZE;
-                const x1 = r.region_x * 32 * CHUNK_SIZE;
-                const z2 = z1 + 32 * CHUNK_SIZE;
-                const x2 = x1 + 32 * CHUNK_SIZE;
-                const color = r.status === 'validated' ? '#4ade80' :
-                              r.status === 'completed' ? '#60a5fa' :
-                              r.status === 'working'   ? '#facc15' :
-                              r.status === 'assigned'  ? '#fb923c' :
-                                                        '#555';
-                L.rectangle([[z1, x1], [z2, x2]], {
-                    color, weight: 1, fillOpacity: 0.05, interactive: false,
-                }).addTo(regionOverlay);
+            const pageSize = 5000;
+            let offset = 0;
+            while (true) {
+                const resp = await fetch(`${API_BASE}/regions?limit=${pageSize}&offset=${offset}`);
+                const data = await resp.json();
+                for (const r of data.regions || []) {
+                    if (r.region_x === undefined || r.region_z === undefined) continue;
+                    const z1 = r.region_z * 32 * CHUNK_SIZE;
+                    const x1 = r.region_x * 32 * CHUNK_SIZE;
+                    const z2 = z1 + 32 * CHUNK_SIZE;
+                    const x2 = x1 + 32 * CHUNK_SIZE;
+                    const color = r.status === 'validated' ? '#4ade80' :
+                                  r.status === 'completed' ? '#60a5fa' :
+                                  r.status === 'working'   ? '#facc15' :
+                                  r.status === 'assigned'  ? '#fb923c' :
+                                                            '#555';
+                    L.rectangle([[z1, x1], [z2, x2]], {
+                        color, weight: 1, fillOpacity: 0.05, interactive: false,
+                    }).addTo(regionOverlay);
+                }
+                if (!data.has_more || !(data.regions || []).length) break;
+                offset += pageSize;
             }
         } catch (e) {}
     }
