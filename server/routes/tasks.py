@@ -301,7 +301,10 @@ async def upload_world_metadata(request: Request, token_data: dict = Depends(ver
                     raise HTTPException(status_code=400, detail=f"Invalid metadata path: {member.name}")
                 if member.issym() or member.islnk():
                     raise HTTPException(status_code=400, detail=f"Links are not allowed: {member.name}")
-            archive.extractall(temp_dir, filter="data" if hasattr(tarfile, "data_filter") else None)
+            if hasattr(tarfile, "data_filter"):
+                archive.extractall(temp_dir, filter="data")
+            else:
+                archive.extractall(temp_dir)
 
         destination = WORLD_META_DIR / safe_world
         shutil.rmtree(destination, ignore_errors=True)
