@@ -3,7 +3,6 @@ use crate::nbt_parser::ChunkRawData;
 use crate::shading::{apply_shading, compute_normals, EdgeHeights, ShadingConfig};
 use crate::terrain::extract_terrain;
 use crate::waterflow::{find_water, WaterflowData};
-use image::{ImageBuffer, RgbImage};
 
 /// Render configuration: shading, biome tint, water overlay, and waterflow.
 pub struct RenderConfig {
@@ -118,8 +117,28 @@ pub fn render_chunk_with_edges(
 ) -> RenderOutput {
     let terrain = extract_terrain(chunk, categories);
     let waterflow = find_water(chunk, categories);
+    render_prepared(
+        &terrain,
+        &waterflow,
+        config,
+        block_palette,
+        biome_palette,
+        biome_tint_blocks,
+        edge_heights,
+    )
+}
 
-    let mut colors = build_surface_colors(&terrain, &waterflow, block_palette, biome_palette, biome_tint_blocks, config);
+/// Render already-extracted terrain, reusing it for neighbors and shading.
+fn render_prepared(
+    terrain: &crate::terrain::TerrainData,
+    waterflow: &WaterflowData,
+    config: &RenderConfig,
+    block_palette: &BlockPalette,
+    biome_palette: &BiomePalette,
+    biome_tint_blocks: &crate::colors::BiomeTintBlocks,
+    edge_heights: Option<&EdgeHeights>,
+) -> RenderOutput {
+    let mut colors = build_surface_colors(terrain, waterflow, block_palette, biome_palette, biome_tint_blocks, config);
 
     if config.enable_shading {
         let normals = compute_normals(&terrain.heights, config.shading.height_exaggeration, edge_heights);
@@ -127,9 +146,7 @@ pub fn render_chunk_with_edges(
     }
 
     let png_data = render_to_png(&colors);
-
-    // Build terrain JSON for hover data
-    let terrain_json = build_terrain_json(&terrain, &waterflow);
+    let terrain_json = build_terrain_json(terrain, waterflow);
 
     RenderOutput {
         png_data,
@@ -139,29 +156,34 @@ pub fn render_chunk_with_edges(
 
 /// Scale 16×16 color grid to 256×256 PNG image bytes.
 fn render_to_png(colors: &[[Rgb; 16]; 16]) -> Vec<u8> {
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    use image::ImageEncoder;
+
     let scale: u32 = 16;
     let size = 16 * scale;
-    let mut img: RgbImage = ImageBuffer::new(size, size);
+    let mut raw = Vec::with_capacity((size * size * 3) as usize);
 
-    for x in 0..16u32 {
-        for z in 0..16u32 {
-            let color = colors[x as usize][z as usize];
-            let pixel = image::Rgb([color.r, color.g, color.b]);
-
-            for dx in 0..scale {
-                for dz in 0..scale {
-                    img.put_pixel(
-                        x * scale + dx,
-                        z * scale + dz,
-                        pixel,
-                    );
-                }
+    // Build one scaled row per source row, then repeat it vertically.
+    for (z, _) in colors[0].iter().enumerate() {
+        let mut row = Vec::with_capacity((size * 3) as usize);
+        for color in colors.iter().map(|column| column[z]) {
+            for _ in 0..scale {
+                row.extend_from_slice(&[color.r, color.g, color.b]);
             }
+        }
+        for _ in 0..scale {
+            raw.extend_from_slice(&row);
         }
     }
 
     let mut buf = Vec::new();
-    img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+    let encoder = PngEncoder::new_with_quality(
+        std::io::Cursor::new(&mut buf),
+        CompressionType::Fast,
+        FilterType::NoFilter,
+    );
+    encoder
+        .write_image(&raw, size, size, image::ExtendedColorType::Rgb8)
         .expect("PNG encode failed");
     buf
 }
@@ -232,37 +254,84 @@ pub fn render_region_chunks(
         chunk_map.insert((chunk.chunk_x, chunk.chunk_z), i);
     }
 
-    // Pre-extract all terrain height maps
-    let terrains: Vec<_> = chunks.iter().map(|c| extract_terrain(c, categories)).collect();
+    // Extract terrain and waterflow once; the render pass and neighbor edges
+    // both reuse these results instead of recomputing them per chunk.
+    let prepared: Vec<_> = chunks
+        .par_iter()
+        .map(|chunk| (extract_terrain(chunk, categories), find_water(chunk, categories)))
+        .collect();
 
-    chunks.par_iter().enumerate().map(|(_idx, chunk)| {
-        // Build edge heights from neighboring chunks
-        let cx = chunk.chunk_x;
-        let cz = chunk.chunk_z;
+    chunks
+        .par_iter()
+        .enumerate()
+        .map(|(idx, chunk)| {
+            let (terrain, waterflow) = &prepared[idx];
+            let cx = chunk.chunk_x;
+            let cz = chunk.chunk_z;
 
-        let left = chunk_map.get(&(cx - 1, cz)).map(|&i| {
-            let mut edge = [0.0f32; 16];
-            for z in 0..16 { edge[z] = terrains[i].heights[15][z]; }
-            edge
-        });
-        let right = chunk_map.get(&(cx + 1, cz)).map(|&i| {
-            let mut edge = [0.0f32; 16];
-            for z in 0..16 { edge[z] = terrains[i].heights[0][z]; }
-            edge
-        });
-        let top = chunk_map.get(&(cx, cz - 1)).map(|&i| {
-            let mut edge = [0.0f32; 16];
-            for x in 0..16 { edge[x] = terrains[i].heights[x][15]; }
-            edge
-        });
-        let bottom = chunk_map.get(&(cx, cz + 1)).map(|&i| {
-            let mut edge = [0.0f32; 16];
-            for x in 0..16 { edge[x] = terrains[i].heights[x][0]; }
-            edge
-        });
+            let left = chunk_map.get(&(cx - 1, cz)).map(|&i| {
+                let mut edge = [0.0f32; 16];
+                edge.copy_from_slice(&prepared[i].0.heights[15]);
+                edge
+            });
+            let right = chunk_map.get(&(cx + 1, cz)).map(|&i| {
+                let mut edge = [0.0f32; 16];
+                edge.copy_from_slice(&prepared[i].0.heights[0]);
+                edge
+            });
+            let top = chunk_map.get(&(cx, cz - 1)).map(|&i| {
+                let mut edge = [0.0f32; 16];
+                for (x, value) in edge.iter_mut().enumerate() {
+                    *value = prepared[i].0.heights[x][15];
+                }
+                edge
+            });
+            let bottom = chunk_map.get(&(cx, cz + 1)).map(|&i| {
+                let mut edge = [0.0f32; 16];
+                for (x, value) in edge.iter_mut().enumerate() {
+                    *value = prepared[i].0.heights[x][0];
+                }
+                edge
+            });
 
-        let edge = EdgeHeights { left, right, top, bottom };
-        let output = render_chunk_with_edges(chunk, config, block_palette, biome_palette, biome_tint_blocks, categories, Some(&edge));
-        (chunk.chunk_x, chunk.chunk_z, output)
-    }).collect()
+            let edge = EdgeHeights {
+                left,
+                right,
+                top,
+                bottom,
+            };
+            let output = render_prepared(
+                terrain,
+                waterflow,
+                config,
+                block_palette,
+                biome_palette,
+                biome_tint_blocks,
+                Some(&edge),
+            );
+            (chunk.chunk_x, chunk.chunk_z, output)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_to_png_scales_each_block_to_16x16() {
+        let mut colors = [[Rgb::new(0, 0, 0); 16]; 16];
+        colors[0][0] = Rgb::new(255, 0, 0);
+        colors[15][15] = Rgb::new(0, 255, 0);
+
+        let png = render_to_png(&colors);
+        let image = image::load_from_memory(&png).expect("valid PNG").to_rgb8();
+
+        assert_eq!(image.dimensions(), (256, 256));
+        assert_eq!(image.get_pixel(0, 0), &image::Rgb([255, 0, 0]));
+        assert_eq!(image.get_pixel(15, 15), &image::Rgb([255, 0, 0]));
+        assert_eq!(image.get_pixel(16, 0), &image::Rgb([0, 0, 0]));
+        assert_eq!(image.get_pixel(240, 240), &image::Rgb([0, 255, 0]));
+        assert_eq!(image.get_pixel(255, 255), &image::Rgb([0, 255, 0]));
+    }
 }
