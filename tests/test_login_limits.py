@@ -5,7 +5,7 @@ import datetime
 import pytest
 from db import Client, get_db_session, init_db
 from fastapi.testclient import TestClient
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 
 _SECRET = "test-secret-key-with-at-least-32-bytes"
 
@@ -107,3 +107,28 @@ def test_login_without_invite_configuration_accepts_anonymous(monkeypatch):
     from fastapi.testclient import TestClient
 
     assert TestClient(app).post("/auth/login", json={"power_score": 1.0}).status_code == 200
+
+
+def test_heartbeat_refreshes_last_seen(client):
+    import asyncio
+
+    resp = client.post("/auth/login", json={"power_score": 1.0})
+    assert resp.status_code == 200
+    token = resp.json()["token"]
+
+    async def age_client():
+        async with get_db_session() as session:
+            client_row = (await session.execute(select(Client))).scalar_one()
+            client_row.last_seen = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)
+            await session.commit()
+
+    asyncio.run(age_client())
+
+    assert client.post("/heartbeat", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+
+    async def last_seen():
+        async with get_db_session() as session:
+            return (await session.execute(select(Client.last_seen))).scalar_one()
+
+    refreshed = asyncio.run(last_seen()).replace(tzinfo=None)
+    assert datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - refreshed < datetime.timedelta(minutes=1)

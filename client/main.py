@@ -51,6 +51,14 @@ def main(
 
     set_server_url(SERVER_URL)
 
+    heartbeat_stop = threading.Event()
+    heartbeat_thread: threading.Thread | None = None
+
+    def _stop_heartbeat():
+        heartbeat_stop.set()
+        if heartbeat_thread is not None:
+            heartbeat_thread.join(timeout=1)
+
     if not bg:
         import threading as _t
 
@@ -63,6 +71,7 @@ def main(
     with monitor.measure("wait_for_server"):
         if not _wait_for_server(SERVER_URL):
             log("❌", "Server unreachable after 120s, aborting.")
+            _stop_heartbeat()
             if not bg:
                 tui.stop()
             return
@@ -90,11 +99,26 @@ def main(
         )
     if r.status_code != 200:
         log("❌", f"Login failed: {r.status_code} - {r.text}")
+        _stop_heartbeat()
         if not bg:
             tui.stop()
         return
     token = r.json()["token"]
     log("🔑", "Token acquired")
+
+    # Keep the login reservation alive while provisioning can take minutes.
+    def _heartbeat_loop():
+        while not heartbeat_stop.is_set():
+            with contextlib.suppress(Exception):
+                send_request(
+                    f"{SERVER_URL}/heartbeat",
+                    method="POST",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+            heartbeat_stop.wait(HEARTBEAT_INTERVAL)
+
+    heartbeat_thread = threading.Thread(target=_heartbeat_loop, daemon=True)
+    heartbeat_thread.start()
 
     # ── Client update check ─────────────────────────────────
     from updater import check_and_update, check_update, get_current_version
@@ -107,6 +131,7 @@ def main(
             if auto_update:
                 if check_and_update(SERVER_URL, token):
                     log("🔄", "Update applied. Restart the client to use the new version.")
+                    _stop_heartbeat()
                     if not bg:
                         tui.stop()
                     return
@@ -123,6 +148,7 @@ def main(
     with monitor.measure("fetch_config"):
         config = provisioner.fetch_config()
     if not config:
+        _stop_heartbeat()
         if not bg:
             tui.stop()
         return
@@ -154,6 +180,7 @@ def main(
     log("📥", "Downloading mods...")
     with monitor.measure("download_mods"):
         if not provisioner.download_mods(asset_mgr, config, mc_version, loader):
+            _stop_heartbeat()
             if not bg:
                 tui.stop()
             return
@@ -163,6 +190,7 @@ def main(
         jar_path = provisioner.install_loader(asset_mgr, mc_version, loader, loader_version)
         if not jar_path:
             log("❌", "Loader install failed")
+            _stop_heartbeat()
             if not bg:
                 tui.stop()
             return
@@ -208,6 +236,7 @@ def main(
         if not lifecycle.wait_until_ready(timeout=300):
             log("❌", "Server failed to start within 300s")
             lifecycle.stop()
+            _stop_heartbeat()
             if not bg:
                 tui.stop()
             return
@@ -218,6 +247,7 @@ def main(
             if not lifecycle.restart_for_rcon():
                 log("❌", "Server failed to restart with RCON")
                 lifecycle.stop()
+                _stop_heartbeat()
                 if not bg:
                     tui.stop()
                 return
@@ -231,21 +261,10 @@ def main(
         if not lifecycle.connect_rcon(rcon_password):
             log("❌", "RCON connection failed")
             lifecycle.stop()
+            _stop_heartbeat()
             if not bg:
                 tui.stop()
             return
-
-    # ── Heartbeat ───────────────────────────────────────────
-    heartbeat_stop = threading.Event()
-
-    def _heartbeat_loop():
-        while not heartbeat_stop.is_set():
-            with contextlib.suppress(Exception):
-                send_request(f"{SERVER_URL}/heartbeat", method="POST", headers=provisioner.auth_headers)
-            heartbeat_stop.wait(HEARTBEAT_INTERVAL)
-
-    heartbeat_thread = threading.Thread(target=_heartbeat_loop, daemon=True)
-    heartbeat_thread.start()
 
     # ── Work loop ───────────────────────────────────────────
     set_status("ready")
@@ -284,7 +303,7 @@ def main(
 
     # ── Cleanup ─────────────────────────────────────────────
     uploader.close()
-    heartbeat_stop.set()
+    _stop_heartbeat()
     lifecycle.stop()
     log("🛑", "Server stopped")
 
