@@ -126,7 +126,8 @@ async def fail_task(fail_request: FailTaskRequest, request: Request, token_data:
         if batch.status in ("completed", "validated"):
             raise HTTPException(status_code=409, detail=f"Batch is already {batch.status}")
 
-        batch.retry_count += 1
+        if batch.status != "hash_error":
+            batch.retry_count += 1
         batch.assigned_to = None
         batch.status = "failed" if batch.retry_count >= MAX_TASK_RETRIES else "pending"
         await session.commit()

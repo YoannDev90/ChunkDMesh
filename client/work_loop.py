@@ -371,6 +371,9 @@ def _upload_and_submit(
         try:
             submit_result = uploader.submit_hashes(batch_id, {expected_file.name: hex_hash})
             log_fn("🔑", f"Submit result: {submit_result}")
+            if submit_result.get("status") not in ("completed", "validated"):
+                log_fn("❌", f"Hash validation failed: {submit_result.get('status')}")
+                return False
         except Exception as e:
             log_fn("❌", f"Hash submission failed: {e}")
             return False

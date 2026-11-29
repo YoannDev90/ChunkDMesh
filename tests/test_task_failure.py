@@ -113,3 +113,20 @@ async def test_fail_rejects_wrong_client(api_client):
     )
 
     assert resp.status_code == 403
+
+
+async def test_fail_does_not_double_count_hash_error(api_client):
+    batch_id, client_id = await _seed_batch(retry_count=1)
+    async with get_db_session() as session:
+        batch = await session.get(Batch, batch_id)
+        batch.status = "hash_error"
+        await session.commit()
+
+    resp = api_client.post(
+        "/tasks/fail",
+        json={"batch_id": batch_id, "reason": "mismatch"},
+        headers={"Authorization": f"Bearer {_token(client_id)}"},
+    )
+
+    assert resp.status_code == 200
+    assert resp.json()["retry_count"] == 1
