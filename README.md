@@ -54,6 +54,10 @@ uv run python run.py server
 
 Server starts at `http://localhost:8000` with a live Rich TUI showing task stats, active clients, recent requests, and server metrics.
 
+Set `CHUNKDMESH_INVITE_TOKEN` to require an invite from every client. Clients
+can pass it with `--invite-token` or the same environment variable. Leave it
+unset to keep anonymous registration.
+
 ### Launch client (TUI)
 
 ```sh

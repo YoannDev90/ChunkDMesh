@@ -41,6 +41,7 @@ def main(
     auto_update: bool = False,
     p2p: bool = False,
     benchmark: bool = False,
+    invite_token: str | None = None,
 ):
     """Entry point for ChunkDMesh client. Connects to server, provisions MC, runs work loop."""
     from mc_lifecycle import MCLifecycle
@@ -77,11 +78,15 @@ def main(
     # ── Login ──────────────────────────────────────────────
     set_status("login")
     log("🔑", "Logging in...")
+    invite_token = invite_token or os.environ.get("CHUNKDMESH_INVITE_TOKEN")
+    login_payload = {"power_score": power_score}
+    if invite_token:
+        login_payload["invite_token"] = invite_token
     with monitor.measure("login"):
         r = send_request(
             f"{SERVER_URL}/auth/login",
             method="POST",
-            payload={"power_score": power_score},
+            payload=login_payload,
         )
     if r.status_code != 200:
         log("❌", f"Login failed: {r.status_code} - {r.text}")
@@ -329,6 +334,7 @@ if __name__ == "__main__":
     parser.add_argument("--auto-update", action="store_true", help="Apply available client updates at startup")
     parser.add_argument("--p2p", action="store_true", help="Try torrent download for mods.zip before HTTP")
     parser.add_argument("--benchmark", action="store_true", help="Run and submit a generation benchmark at startup")
+    parser.add_argument("--invite-token", help="Invite token required by the server")
     args = parser.parse_args()
     main(
         bg=args.bg,
@@ -336,4 +342,5 @@ if __name__ == "__main__":
         auto_update=args.auto_update,
         p2p=args.p2p,
         benchmark=args.benchmark,
+        invite_token=args.invite_token,
     )

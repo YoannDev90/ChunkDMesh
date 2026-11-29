@@ -74,3 +74,36 @@ def test_login_rate_limit_rejects_repeated_attempts(monkeypatch):
     resp = client.post("/auth/login", json={"power_score": 1.0})
     assert resp.status_code == 429
     assert "Too many" in resp.json()["detail"]
+
+
+def test_login_requires_configured_invite_token(monkeypatch):
+    from routes import auth
+
+    class HighCapacity:
+        max_clients = 10
+
+    monkeypatch.setattr(auth, "Config", lambda: HighCapacity())
+    monkeypatch.setenv("CHUNKDMESH_INVITE_TOKEN", "open-sesame")
+
+    from api import app
+    from fastapi.testclient import TestClient
+
+    client = TestClient(app)
+    assert client.post("/auth/login", json={"power_score": 1.0}).status_code == 403
+    assert client.post("/auth/login", json={"power_score": 1.0, "invite_token": "wrong"}).status_code == 403
+    assert client.post("/auth/login", json={"power_score": 1.0, "invite_token": "open-sesame"}).status_code == 200
+
+
+def test_login_without_invite_configuration_accepts_anonymous(monkeypatch):
+    from routes import auth
+
+    class HighCapacity:
+        max_clients = 10
+
+    monkeypatch.setattr(auth, "Config", lambda: HighCapacity())
+    monkeypatch.delenv("CHUNKDMESH_INVITE_TOKEN", raising=False)
+
+    from api import app
+    from fastapi.testclient import TestClient
+
+    assert TestClient(app).post("/auth/login", json={"power_score": 1.0}).status_code == 200

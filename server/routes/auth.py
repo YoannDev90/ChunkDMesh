@@ -88,9 +88,15 @@ async def verify_token(authorization: str | None = Header(None)):
 
 
 class LoginRequest(BaseModel):
-    """Client login payload with power score."""
+    """Client login payload with power score and optional invite token."""
 
     power_score: float
+    invite_token: str | None = None
+
+
+def get_invite_token() -> str | None:
+    """Return the configured invite token, if any."""
+    return os.environ.get("CHUNKDMESH_INVITE_TOKEN") or None
 
 
 def get_admin_token() -> str | None:
@@ -125,6 +131,12 @@ async def login(login_request: LoginRequest, request: Request):
     sk_key = get_secret_key()
     client_host = request.client.host if request.client else ""
     _check_login_rate_limit(client_host)
+
+    required_invite = get_invite_token()
+    if required_invite and not (
+        login_request.invite_token and secrets.compare_digest(login_request.invite_token, required_invite)
+    ):
+        raise HTTPException(status_code=403, detail="Invalid or missing invite token")
     now = datetime.datetime.now(datetime.timezone.utc)
     cutoff = now - datetime.timedelta(seconds=HEARTBEAT_TIMEOUT_SECONDS)
     config = Config()
