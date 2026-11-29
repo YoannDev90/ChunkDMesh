@@ -10,6 +10,7 @@ from pathlib import Path
 from config import Config
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from p2p_server import create_torrent
 from routes.auth import verify_token
 
 logger = logging.getLogger(__name__)
@@ -49,6 +50,23 @@ async def get_mods(request: Request, token_data: dict = Depends(verify_token)):
     filename = os.path.basename(zip_path)
     headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
     return StreamingResponse(_file_stream_generator(zip_path), media_type="application/zip", headers=headers)
+
+
+@router.get("/mods.torrent")
+async def get_mods_torrent(request: Request, token_data: dict = Depends(verify_token)):
+    """Return a .torrent for P2P distribution of mods.zip."""
+    zip_path = _DATA / "mods.zip"
+    if not zip_path.exists():
+        raise HTTPException(status_code=404, detail="Mods not found")
+    try:
+        torrent_path = create_torrent(zip_path)
+    except OSError as err:
+        raise HTTPException(status_code=500, detail=f"Could not create torrent: {err}") from err
+    return FileResponse(
+        torrent_path,
+        media_type="application/x-bittorrent",
+        filename=torrent_path.name,
+    )
 
 
 @router.get("/config.json")

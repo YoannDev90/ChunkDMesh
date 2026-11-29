@@ -58,11 +58,12 @@ _LOADER_CONFIGS = {
 class AssetManager:
     """Manages server assets: mods, config, server JAR, RCON password."""
 
-    def __init__(self, server_url: str, token: str, work_dir: Path = WORK_DIR):
+    def __init__(self, server_url: str, token: str, work_dir: Path = WORK_DIR, use_p2p: bool = False):
         self.server_url = server_url.rstrip("/")
         self.token = token
         self.work_dir = work_dir
         self.headers = {"Authorization": f"Bearer {token}"}
+        self.use_p2p = use_p2p
 
     def _get(self, path: str) -> httpx.Response:
         """Send authenticated GET request to server.
@@ -97,6 +98,28 @@ class AssetManager:
 
         self.work_dir.mkdir(parents=True, exist_ok=True)
 
+        if self.use_p2p:
+            try:
+                zip_path = self._download_mods_p2p()
+                print(f"P2P download complete: {zip_path}")
+            except Exception as err:
+                print(f"P2P mods download failed ({err}); falling back to HTTP")
+                zip_path.unlink(missing_ok=True)
+
+        if not zip_path.exists():
+            self._download_mods_http(zip_path)
+            print(f"Downloaded to {zip_path}")
+
+        if expected_hash:
+            if not self._verify_hash(zip_path, expected_hash):
+                zip_path.unlink()
+                raise ValueError("Hash mismatch for mods.zip")
+            print("Hash verified")
+
+        return zip_path
+
+    def _download_mods_http(self, zip_path: Path) -> None:
+        """Stream mods.zip over HTTP into the work directory."""
         print("Downloading mods.zip...")
         with (
             httpx.Client(follow_redirects=True, timeout=300, headers=self.headers) as client,
@@ -106,15 +129,26 @@ class AssetManager:
             with open(zip_path, "wb") as f:
                 for chunk in resp.iter_bytes(chunk_size=1024 * 64):
                     f.write(chunk)
-        print(f"Downloaded to {zip_path}")
 
-        if expected_hash:
-            if not self._verify_hash(zip_path, expected_hash):
-                zip_path.unlink()
-                raise ValueError("Hash mismatch for mods.zip")
-            print("Hash verified")
+    def _download_mods_p2p(self) -> Path:
+        """Download mods.zip through the server-provided torrent."""
+        from p2p import TorrentSeeder
 
-        return zip_path
+        torrent_path = self.work_dir / "mods.torrent"
+        resp = self._get("/assets/mods.torrent")
+        torrent_path.write_bytes(resp.content)
+
+        seeder = TorrentSeeder(save_path=self.work_dir)
+        try:
+            name = seeder.add_torrent(torrent_path)
+            if not seeder.wait_for_completion(name, timeout=300):
+                raise TimeoutError("P2P mods download timed out")
+            downloaded = self.work_dir / name
+            if not downloaded.exists():
+                raise FileNotFoundError(f"P2P download did not produce {name}")
+            return downloaded
+        finally:
+            seeder.shutdown()
 
     def download_config(self) -> dict:
         """Download and save config.json from server."""

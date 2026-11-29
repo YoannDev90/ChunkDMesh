@@ -35,7 +35,7 @@ from monitor import export_otel_console, monitor, sample_system  # noqa: E402
 HEARTBEAT_INTERVAL = 15
 
 
-def main(bg: bool = False, compile_mcmap: bool = False, auto_update: bool = False):
+def main(bg: bool = False, compile_mcmap: bool = False, auto_update: bool = False, p2p: bool = False):
     """Entry point for ChunkDMesh client. Connects to server, provisions MC, runs work loop."""
     from mc_lifecycle import MCLifecycle
     from provisioner import Provisioner
@@ -132,7 +132,7 @@ def main(bg: bool = False, compile_mcmap: bool = False, auto_update: bool = Fals
     from asset_manager import AssetManager
 
     work_dir = Path.home() / ".chunkdmesh" / "work"
-    asset_mgr = AssetManager(SERVER_URL, token, work_dir=work_dir)
+    asset_mgr = AssetManager(SERVER_URL, token, work_dir=work_dir, use_p2p=p2p)
 
     set_status("setup")
     log("📁", "Setting up server...")
@@ -302,5 +302,6 @@ if __name__ == "__main__":
     parser.add_argument("--bg", "--background", action="store_true", help="Run in background mode (no TUI)")
     parser.add_argument("--compile-mcmap", action="store_true", help="Compile mcmap from source instead of downloading")
     parser.add_argument("--auto-update", action="store_true", help="Apply available client updates at startup")
+    parser.add_argument("--p2p", action="store_true", help="Try torrent download for mods.zip before HTTP")
     args = parser.parse_args()
-    main(bg=args.bg, compile_mcmap=args.compile_mcmap, auto_update=args.auto_update)
+    main(bg=args.bg, compile_mcmap=args.compile_mcmap, auto_update=args.auto_update, p2p=args.p2p)
