@@ -299,62 +299,53 @@ def _upload_and_submit(
 
     _time.sleep(2)
     expected_file = region_dir / f"r.{rx}.{rz}.mca"
-    found = []
+    ready = False
 
     for _ in range(60):
         if expected_file.exists():
             size1 = expected_file.stat().st_size
             _time.sleep(0.5)
-            size2 = expected_file.stat().st_size
+            try:
+                size2 = expected_file.stat().st_size
+            except FileNotFoundError:
+                size2 = 0
             if size1 == size2 and size1 > 0:
                 chunk_count = _count_mca_chunks(expected_file)
-                if chunk_count >= expected_chunks:
-                    found.append(expected_file)
-                    log_fn("💾", f"{expected_file.name}: {chunk_count}/{expected_chunks} chunks OK")
-                    break
-                else:
-                    log_fn("⚠️ ", f"{expected_file.name}: only {chunk_count}/{expected_chunks} chunks, waiting...")
+                log_fn("💾", f"{expected_file.name}: {chunk_count} chunks (region target {expected_chunks})")
+                ready = True
+                break
         _time.sleep(1.0)
-    else:
-        log_fn("⚠️ ", f"Expected {expected_file.name} not found/stable after 60s, checking all files...")
-        for f in region_dir.glob("*.mca"):
-            size1 = f.stat().st_size
-            _time.sleep(0.5)
-            size2 = f.stat().st_size
-            if size1 == size2 and size1 > 0:
-                found.append(f)
 
     rcon.run("save-off")
 
     try:
-        all_hashes = {}
-        if not found:
-            log_fn("❌", f"No .mca files found for region {region_label}")
-            all_files = list(region_dir.glob("*.mca"))
-            log_fn("🔍", f"Files in region dir: {[f.name for f in all_files]}")
-        else:
-            for mca_path in found:
-                file_hash = hashlib.sha256()
-                with open(mca_path, "rb") as fh:
-                    for chunk in iter(lambda: fh.read(1024 * 64), b""):
-                        file_hash.update(chunk)
-                hex_hash = file_hash.hexdigest()
-                try:
-                    uploader.upload_file(batch_id, mca_path)
-                    log_fn("📤", f"Uploaded {mca_path.name} ({mca_path.stat().st_size} bytes)")
-                    all_hashes[mca_path.name] = hex_hash
-                except Exception as e:
-                    log_fn("❌", f"Upload failed for {mca_path.name}: {e}")
+        if not ready:
+            log_fn(
+                "❌",
+                f"Expected {expected_file.name} not found/stable after 60s for region {region_label}; "
+                "not uploading or submitting",
+            )
+            return
 
-        if all_hashes:
-            log_fn("🔑", f"Submitting {len(all_hashes)} hash(es) for batch #{batch_id}...")
-            try:
-                submit_result = uploader.submit_hashes(batch_id, all_hashes)
-                log_fn("🔑", f"Submit result: {submit_result}")
-            except Exception as e:
-                log_fn("❌", f"Hash submission failed: {e}")
-        else:
-            log_fn("⚠️", f"No files uploaded for batch #{batch_id}, skipping hash submission")
+        file_hash = hashlib.sha256()
+        with open(expected_file, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 64), b""):
+                file_hash.update(chunk)
+        hex_hash = file_hash.hexdigest()
+
+        try:
+            uploader.upload_file(batch_id, expected_file)
+            log_fn("📤", f"Uploaded {expected_file.name} ({expected_file.stat().st_size} bytes)")
+        except Exception as e:
+            log_fn("❌", f"Upload failed for {expected_file.name}: {e}")
+            return
+
+        log_fn("🔑", f"Submitting hash for {expected_file.name} (batch #{batch_id})...")
+        try:
+            submit_result = uploader.submit_hashes(batch_id, {expected_file.name: hex_hash})
+            log_fn("🔑", f"Submit result: {submit_result}")
+        except Exception as e:
+            log_fn("❌", f"Hash submission failed: {e}")
     finally:
         rcon.run("save-on")
 
