@@ -35,7 +35,7 @@ from monitor import export_otel_console, monitor, sample_system  # noqa: E402
 HEARTBEAT_INTERVAL = 15
 
 
-def main(bg: bool = False, compile_mcmap: bool = False):
+def main(bg: bool = False, compile_mcmap: bool = False, auto_update: bool = False):
     """Entry point for ChunkDMesh client. Connects to server, provisions MC, runs work loop."""
     from mc_lifecycle import MCLifecycle
     from provisioner import Provisioner
@@ -84,6 +84,25 @@ def main(bg: bool = False, compile_mcmap: bool = False):
         return
     token = r.json()["token"]
     log("🔑", "Token acquired")
+
+    # ── Client update check ─────────────────────────────────
+    from updater import check_and_update, check_update, get_current_version
+
+    try:
+        remote = check_update(SERVER_URL, token)
+        remote_version = remote.get("version") if remote else None
+        if remote_version and remote_version != get_current_version():
+            log("🔄", f"Update available: {get_current_version()} → {remote_version}")
+            if auto_update:
+                if check_and_update(SERVER_URL, token):
+                    log("🔄", "Update applied. Restart the client to use the new version.")
+                    if not bg:
+                        tui.stop()
+                    return
+            else:
+                log("🔄", "Restart with --auto-update to apply it.")
+    except Exception as e:
+        log("⚠️ ", f"Update check failed: {e}")
 
     # ── Provisioning ────────────────────────────────────────
     provisioner = Provisioner(SERVER_URL, token, log_fn=log)
@@ -282,5 +301,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="ChunkDMesh Client")
     parser.add_argument("--bg", "--background", action="store_true", help="Run in background mode (no TUI)")
     parser.add_argument("--compile-mcmap", action="store_true", help="Compile mcmap from source instead of downloading")
+    parser.add_argument("--auto-update", action="store_true", help="Apply available client updates at startup")
     args = parser.parse_args()
-    main(bg=args.bg, compile_mcmap=args.compile_mcmap)
+    main(bg=args.bg, compile_mcmap=args.compile_mcmap, auto_update=args.auto_update)

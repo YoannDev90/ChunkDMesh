@@ -51,7 +51,7 @@ def run_server_thread(host="0.0.0.0", port=8000, world_config=None):
     return t
 
 
-def run_client(host=None, port=None, bg=False):
+def run_client(host=None, port=None, bg=False, auto_update=False):
     connect_host = host if host and host != "0.0.0.0" else "127.0.0.1"
     connect_port = port or 8000
     os.environ["CHUNKMESH_SERVER_URL"] = f"http://{connect_host}:{connect_port}"
@@ -61,7 +61,7 @@ def run_client(host=None, port=None, bg=False):
     sys.path.insert(0, CLIENT_DIR)
     from main import main as client_main
 
-    client_main(bg=bg)
+    client_main(bg=bg, auto_update=auto_update)
 
 
 def run_client_thread(both_tui=None):
@@ -166,12 +166,17 @@ def main():
         action="store_true",
         help="Run client in background mode (no TUI)",
     )
+    parser.add_argument(
+        "--auto-update",
+        action="store_true",
+        help="Apply available client updates at startup",
+    )
     args = parser.parse_args()
 
     if args.component == "server":
         run_server(args.host, args.port, args.world_config)
     elif args.component == "client":
-        run_client(args.host, args.port, bg=args.bg)
+        run_client(args.host, args.port, bg=args.bg, auto_update=args.auto_update)
     elif args.component == "both":
         run_both(args.host, args.port, args.world_config)
 
