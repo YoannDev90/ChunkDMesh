@@ -16,7 +16,7 @@ from db import Batch, Client, get_db_session
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from routes import admin, assets, auth, client, map, tasks, tiles
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from state import server_state
 
 logger = logging.getLogger(__name__)
@@ -25,48 +25,62 @@ _SRV = Path(__file__).resolve().parent
 _ROOT = _SRV.parent
 
 
+async def _sweep_dead_clients_once() -> int:
+    """Reassign batches from dead clients in one UPDATE; return row count."""
+    from datetime import datetime as _dt
+    from datetime import timezone as _tz
+
+    cutoff = _time.time() - HEARTBEAT_TIMEOUT_SECONDS
+    cutoff_dt = _dt.fromtimestamp(cutoff, tz=_tz.utc)
+    dead_clients = select(Client.id).where(
+        Client.last_seen.isnot(None),
+        Client.last_seen < cutoff_dt,
+    )
+
+    async with get_db_session() as session:
+        result = await session.execute(
+            update(Batch)
+            .where(
+                Batch.assigned_to.in_(dead_clients),
+                Batch.status.in_(["assigned", "working"]),
+            )
+            .values(status="pending", assigned_to=None)
+        )
+        reassigned = max(0, result.rowcount or 0)
+        if reassigned:
+            await session.commit()
+
+    if reassigned:
+        server_state.log("♻", f"Reassigned {reassigned} batch(es) from dead clients")
+        logger.warning("Reassigned %d batches from dead clients", reassigned)
+    return reassigned
+
+
 async def _sweep_dead_clients():
     """Periodically detect and reassign batches from dead clients."""
     while True:
         try:
             await asyncio.sleep(30)
-            async with get_db_session() as session:
-                from datetime import datetime as _dt
-                from datetime import timezone as _tz
-
-                cutoff = _time.time() - HEARTBEAT_TIMEOUT_SECONDS
-                cutoff_dt = _dt.fromtimestamp(cutoff, tz=_tz.utc)
-
-                dead_result = await session.execute(
-                    select(Client).where(
-                        Client.last_seen.isnot(None),
-                        Client.last_seen < cutoff_dt,
-                    )
-                )
-                dead_clients = dead_result.scalars().all()
-
-                for dead_client in dead_clients:
-                    batch_result = await session.execute(
-                        select(Batch).where(
-                            Batch.assigned_to == dead_client.id,
-                            Batch.status.in_(["assigned", "working"]),
-                        )
-                    )
-                    stuck_batches = batch_result.scalars().all()
-                    for batch in stuck_batches:
-                        batch.status = "pending"
-                        batch.assigned_to = None
-                        server_state.log("♻", f"Reassigned batch {batch.id} from dead client {dead_client.id}")
-                        logger.warning(
-                            "Reassigning batch %s from dead client %s",
-                            batch.id,
-                            dead_client.id,
-                        )
-
-                if dead_clients:
-                    await session.commit()
+            await _sweep_dead_clients_once()
         except Exception:
             logger.exception("Dead client sweeper error")
+
+
+async def _update_state_once() -> None:
+    """Poll task and client counts once and publish them to server_state."""
+    async with get_db_session() as session:
+        rows = (await session.execute(select(Batch.status, func.count(Batch.id)).group_by(Batch.status))).all()
+        counts = {status: count for status, count in rows}
+        client_count = (await session.execute(select(func.count(Client.id)))).scalar() or 0
+
+    server_state.update_task_counts(
+        pending=counts.get("pending", 0),
+        assigned=counts.get("assigned", 0),
+        working=counts.get("working", 0),
+        completed=counts.get("completed", 0),
+        validated=counts.get("validated", 0),
+    )
+    server_state.update_clients(client_count)
 
 
 async def _update_state_loop():
@@ -74,21 +88,7 @@ async def _update_state_loop():
     while True:
         try:
             await asyncio.sleep(3)
-            async with get_db_session() as session:
-                counts = {}
-                for status in ("pending", "assigned", "working", "completed", "validated"):
-                    result = await session.execute(select(func.count(Batch.id)).where(Batch.status == status))
-                    counts[status] = result.scalar() or 0
-                server_state.update_task_counts(
-                    pending=counts["pending"],
-                    assigned=counts["assigned"],
-                    working=counts["working"],
-                    completed=counts["completed"],
-                    validated=counts["validated"],
-                )
-
-                client_count = await session.execute(select(func.count(Client.id)))
-                server_state.update_clients(client_count.scalar() or 0)
+            await _update_state_once()
         except Exception:
             logger.exception("State update loop error")
 
