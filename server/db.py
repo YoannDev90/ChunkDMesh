@@ -168,12 +168,18 @@ async def _migrate_tasks_world_id(conn) -> None:
         )
         """
     )
+    legacy_columns = {row[1] for row in (await conn.exec_driver_sql("PRAGMA table_info(tasks_legacy)")).fetchall()}
+    world_expr = (
+        "COALESCE(world_id, (SELECT id FROM worlds ORDER BY id LIMIT 1))"
+        if "world_id" in legacy_columns
+        else "(SELECT id FROM worlds ORDER BY id LIMIT 1)"
+    )
     await conn.exec_driver_sql(
-        """
+        f"""
         INSERT INTO tasks (id, world_id, region_x, region_z)
-        SELECT id, COALESCE(world_id, (SELECT id FROM worlds ORDER BY id LIMIT 1)), region_x, region_z
+        SELECT id, {world_expr}, region_x, region_z
         FROM tasks_legacy
-        WHERE COALESCE(world_id, (SELECT id FROM worlds ORDER BY id LIMIT 1)) IS NOT NULL
+        WHERE {world_expr} IS NOT NULL
         """
     )
     await conn.exec_driver_sql("DROP TABLE tasks_legacy")
