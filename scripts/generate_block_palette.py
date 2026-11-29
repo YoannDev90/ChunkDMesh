@@ -285,10 +285,7 @@ def default_models(blockstate: dict) -> list[str]:
     models: list[str] = []
     variants = blockstate.get("variants", {})
     if variants:
-        if "" in variants:
-            key = ""
-        else:
-            key = max(variants, key=lambda k: (_variant_score(k), -len(k)))
+        key = "" if "" in variants else max(variants, key=lambda k: (_variant_score(k), -len(k)))
         variant = variants[key]
         if isinstance(variant, list):
             variant = variant[0] if variant else {}
