@@ -16,6 +16,9 @@ class FakeConfig:
 
 @pytest.fixture(autouse=True)
 async def clean_db():
+    from routes import auth
+
+    auth._login_attempts.clear()
     await init_db()
     async with get_db_session() as session:
         await session.execute(delete(Client))
@@ -51,3 +54,23 @@ def test_login_rejects_when_capacity_is_reached(client):
     resp = client.post("/auth/login", json={"power_score": 1.0})
 
     assert resp.status_code == 429
+
+
+def test_login_rate_limit_rejects_repeated_attempts(monkeypatch):
+    from routes import auth
+
+    class HighCapacity:
+        max_clients = 10
+
+    monkeypatch.setattr(auth, "Config", lambda: HighCapacity())
+    monkeypatch.setattr(auth, "LOGIN_RATE_LIMIT_PER_MINUTE", 2)
+
+    from api import app
+    from fastapi.testclient import TestClient
+
+    client = TestClient(app)
+    assert client.post("/auth/login", json={"power_score": 1.0}).status_code == 200
+    assert client.post("/auth/login", json={"power_score": 1.0}).status_code == 200
+    resp = client.post("/auth/login", json={"power_score": 1.0})
+    assert resp.status_code == 429
+    assert "Too many" in resp.json()["detail"]

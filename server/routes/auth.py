@@ -7,10 +7,11 @@ import logging
 import os
 import secrets
 import threading
+import time
 from pathlib import Path
 
 from config import Config
-from constants import HEARTBEAT_TIMEOUT_SECONDS, JWT_EXPIRY_HOURS
+from constants import HEARTBEAT_TIMEOUT_SECONDS, JWT_EXPIRY_HOURS, LOGIN_RATE_LIMIT_PER_MINUTE
 from db import Client, get_db_session
 from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -26,6 +27,23 @@ _SRV = Path(__file__).resolve().parent.parent
 
 _secret_key_cache: str | None = None
 _secret_key_lock = threading.Lock()
+
+_login_attempts: dict[str, list[float]] = {}
+_login_attempts_lock = threading.Lock()
+
+
+def _check_login_rate_limit(client_host: str) -> None:
+    """Reject repeated logins from the same address within one minute."""
+    now = time.monotonic()
+    with _login_attempts_lock:
+        attempts = [stamp for stamp in _login_attempts.get(client_host, []) if now - stamp < 60]
+        if len(attempts) >= LOGIN_RATE_LIMIT_PER_MINUTE:
+            raise HTTPException(status_code=429, detail="Too many login attempts; retry shortly")
+        attempts.append(now)
+        _login_attempts[client_host] = attempts
+        if len(_login_attempts) > 1000:
+            for host in [host for host, stamps in _login_attempts.items() if not stamps or now - stamps[-1] >= 60]:
+                _login_attempts.pop(host, None)
 
 
 def get_secret_key() -> str:
@@ -106,6 +124,7 @@ async def login(login_request: LoginRequest, request: Request):
     """Register client and return JWT token."""
     sk_key = get_secret_key()
     client_host = request.client.host if request.client else ""
+    _check_login_rate_limit(client_host)
     now = datetime.datetime.now(datetime.timezone.utc)
     cutoff = now - datetime.timedelta(seconds=HEARTBEAT_TIMEOUT_SECONDS)
     config = Config()
