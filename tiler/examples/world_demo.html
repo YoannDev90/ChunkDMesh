@@ -1,0 +1,450 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ChunkDMesh — monde 512×512</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0e1216;
+      --panel: #161c22;
+      --panel-2: #1d252d;
+      --line: #2b3742;
+      --text: #e8eef4;
+      --muted: #9eacb9;
+      --accent: #7cc4ff;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      background: radial-gradient(circle at 20% 0%, #1b2730 0, var(--bg) 42%);
+      color: var(--text);
+      font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    header { padding: 20px 24px 0; }
+    h1 { margin: 0 0 4px; font-size: clamp(20px, 2.2vw, 28px); letter-spacing: -0.02em; }
+    h2 { margin: 18px 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+    p { margin: 0; color: var(--muted); }
+    .stats { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 8px; color: var(--muted); font-size: 13px; }
+    .stats strong { color: var(--text); font-weight: 600; }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 14px 0 0; }
+    button, .button {
+      appearance: none;
+      border: 1px solid var(--line);
+      background: var(--panel-2);
+      color: var(--text);
+      border-radius: 7px;
+      padding: 6px 11px;
+      font: inherit;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    button:hover, .button:hover { border-color: #496173; background: #26323c; }
+    button:active { transform: translateY(1px); }
+    label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; cursor: pointer; }
+    input[type="checkbox"] { accent-color: var(--accent); }
+    #zoom-label { margin-left: auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+    main {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 330px;
+      gap: 16px;
+      padding: 16px 24px 24px;
+      height: calc(100vh - 132px);
+      min-height: 560px;
+    }
+    #viewport {
+      position: relative;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: #080b0e;
+      cursor: grab;
+      touch-action: none;
+      min-height: 400px;
+    }
+    #viewport.dragging { cursor: grabbing; }
+    #map { display: block; width: 100%; height: 100%; }
+    #hud {
+      position: absolute;
+      left: 12px;
+      bottom: 12px;
+      padding: 6px 9px;
+      border: 1px solid rgba(124, 196, 255, .22);
+      border-radius: 7px;
+      background: rgba(8, 12, 16, .78);
+      color: #cfe6f8;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      pointer-events: none;
+      backdrop-filter: blur(6px);
+    }
+    aside {
+      overflow: auto;
+      padding: 0 4px 16px 0;
+      scrollbar-color: #3b4b58 transparent;
+    }
+    #legend { display: grid; gap: 5px; }
+    .legend-item {
+      display: grid;
+      grid-template-columns: 14px minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 7px;
+      font-size: 12.5px;
+    }
+    .swatch { width: 14px; height: 14px; border-radius: 3px; border: 1px solid rgba(255,255,255,.18); }
+    .legend-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #d4e0ea; }
+    .legend-count { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+    #gallery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+    #gallery figure { margin: 0; }
+    #gallery img {
+      width: 100%;
+      display: block;
+      image-rendering: pixelated;
+      border-radius: 6px;
+      border: 1px solid var(--line);
+      background: #0a0d10;
+    }
+    #gallery figcaption { margin-top: 3px; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .links { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 16px; font-size: 12.5px; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    @media (max-width: 900px) {
+      main { grid-template-columns: 1fr; height: auto; }
+      #viewport { height: 65vh; }
+      aside { max-height: none; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>ChunkDMesh — monde 512×512 blocs</h1>
+    <p>32×32 chunks · 1024 tuiles de 256×256 px · relief procédural · plus de 20 biomes · aperçu lissé, tuiles brutes à l’échelle 1:1.</p>
+    <div class="stats">
+      <span><strong>512×512</strong> blocs</span>
+      <span><strong>1024</strong> tuiles z5</span>
+      <span><strong>16 px</strong> par bloc</span>
+      <span><strong>256×256</strong> px par tuile</span>
+    </div>
+    <div class="controls">
+      <button id="zoom-in" type="button" title="Zoomer">+</button>
+      <button id="zoom-out" type="button" title="Dézoomer">−</button>
+      <button id="reset" type="button">Recentrer</button>
+      <label><input id="tile-grid" type="checkbox" checked> grille des tuiles</label>
+      <span id="zoom-label"></span>
+    </div>
+  </header>
+  <main>
+    <div id="viewport">
+      <canvas id="map"></canvas>
+      <div id="hud">survolez la carte pour voir le chunk et son biome</div>
+    </div>
+    <aside>
+      <h2>Biomes</h2>
+      <div id="legend"><p>Chargement…</p></div>
+      <h2>Quelques tuiles</h2>
+      <p style="font-size:12px">Une tuile par biome, à l’échelle 1:1.</p>
+      <div id="gallery"></div>
+      <div class="links">
+        <a href="world_overview_4k.png" target="_blank" rel="noreferrer">Aperçu 4096 px</a>
+        <a href="world_overview_xaero.png" target="_blank" rel="noreferrer">Aperçu Xaero</a>
+        <a href="tiles/" target="_blank" rel="noreferrer">Dossier des tuiles</a>
+        <a href="../index.html">Ancienne démo</a>
+      </div>
+    </aside>
+  </main>
+  <script>
+    const TILE = 256;
+    const CHUNKS = 32;
+    const WORLD = TILE * CHUNKS;
+    const canvas = document.getElementById('map');
+    const ctx = canvas.getContext('2d');
+    const viewport = document.getElementById('viewport');
+    const hud = document.getElementById('hud');
+    const zoomLabel = document.getElementById('zoom-label');
+    const gridToggle = document.getElementById('tile-grid');
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    let scale = 0.1;
+    let offsetX = 0;
+    let offsetY = 0;
+    let fitted = false;
+    let dragging = false;
+    let lastX = 0;
+    let lastY = 0;
+    let raf = 0;
+
+    const images = new Map();
+    const loading = new Set();
+    const tileByKey = new Map();
+    const overview = new Image();
+    overview.src = 'world_overview.png';
+    overview.onload = scheduleDraw;
+
+    function clamp(value, min, max) {
+      return Math.max(min, Math.min(max, value));
+    }
+
+    function minScale() {
+      return Math.min(viewport.clientWidth / WORLD, viewport.clientHeight / WORLD) * 0.35;
+    }
+
+    function maxScale() {
+      return 2.0;
+    }
+
+    function updateZoomLabel() {
+      zoomLabel.textContent = `${Math.round(scale * 100)} %`;
+    }
+
+    function scheduleDraw() {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        draw();
+      });
+    }
+
+    function resizeCanvas() {
+      const rect = viewport.getBoundingClientRect();
+      canvas.width = Math.max(1, Math.round(rect.width * dpr));
+      canvas.height = Math.max(1, Math.round(rect.height * dpr));
+      canvas.style.width = `${rect.width}px`;
+      canvas.style.height = `${rect.height}px`;
+      if (!fitted) {
+        fit();
+      } else {
+        draw();
+      }
+    }
+
+    function fit() {
+      const rect = viewport.getBoundingClientRect();
+      scale = Math.min(rect.width / WORLD, rect.height / WORLD) * 0.96;
+      offsetX = (rect.width - WORLD * scale) / 2;
+      offsetY = (rect.height - WORLD * scale) / 2;
+      fitted = true;
+      updateZoomLabel();
+      scheduleDraw();
+    }
+
+    function zoomAt(factor, screenX, screenY) {
+      const worldX = (screenX - offsetX) / scale;
+      const worldY = (screenY - offsetY) / scale;
+      const next = clamp(scale * factor, minScale(), maxScale());
+      offsetX = screenX - worldX * next;
+      offsetY = screenY - worldY * next;
+      scale = next;
+      updateZoomLabel();
+      scheduleDraw();
+    }
+
+    function loadTile(cx, cz) {
+      const key = `${cx},${cz}`;
+      if (images.has(key) || loading.has(key)) return;
+      loading.add(key);
+      const image = new Image();
+      image.decoding = 'async';
+      image.onload = () => {
+        images.set(key, image);
+        loading.delete(key);
+        scheduleDraw();
+      };
+      image.onerror = () => loading.delete(key);
+      image.src = `tiles/z5_x${cx}_z${cz}.png`;
+    }
+
+    function draw() {
+      const width = viewport.clientWidth;
+      const height = viewport.clientHeight;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+      ctx.fillStyle = '#080b0e';
+      ctx.fillRect(0, 0, width, height);
+
+      const firstX = clamp(Math.floor((-offsetX / scale) / TILE), 0, CHUNKS - 1);
+      const firstZ = clamp(Math.floor((-offsetY / scale) / TILE), 0, CHUNKS - 1);
+      const lastX = clamp(Math.floor((width - offsetX) / scale / TILE), 0, CHUNKS - 1);
+      const lastZ = clamp(Math.floor((height - offsetY) / scale / TILE), 0, CHUNKS - 1);
+      const tileScreen = TILE * scale;
+      const useOverview = tileScreen < 192 && overview.complete && overview.naturalWidth > 0;
+
+      if (useOverview) {
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(overview, offsetX, offsetY, WORLD * scale, WORLD * scale);
+      } else {
+        for (let cz = firstZ; cz <= lastZ; cz++) {
+          for (let cx = firstX; cx <= lastX; cx++) {
+            const x = offsetX + cx * tileScreen;
+            const y = offsetY + cz * tileScreen;
+            const key = `${cx},${cz}`;
+            const image = images.get(key);
+            if (image) {
+              ctx.drawImage(image, x, y, tileScreen + 0.5, tileScreen + 0.5);
+            } else {
+              ctx.fillStyle = ((cx + cz) & 1) ? '#11181e' : '#0d1318';
+              ctx.fillRect(x, y, tileScreen + 0.5, tileScreen + 0.5);
+              loadTile(cx, cz);
+            }
+          }
+        }
+      }
+
+      if (gridToggle.checked && tileScreen >= 10) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(124, 196, 255, 0.16)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let cx = firstX; cx <= lastX + 1; cx++) {
+          const x = Math.round(offsetX + cx * tileScreen) + 0.5;
+          ctx.moveTo(x, offsetY + firstZ * tileScreen);
+          ctx.lineTo(x, offsetY + (lastZ + 1) * tileScreen);
+        }
+        for (let cz = firstZ; cz <= lastZ + 1; cz++) {
+          const y = Math.round(offsetY + cz * tileScreen) + 0.5;
+          ctx.moveTo(offsetX + firstX * tileScreen, y);
+          ctx.lineTo(offsetX + (lastX + 1) * tileScreen, y);
+        }
+        ctx.stroke();
+        if (tileScreen >= 160) {
+          ctx.font = '10px ui-monospace, SFMono-Regular, monospace';
+          ctx.fillStyle = 'rgba(230, 245, 255, 0.72)';
+          ctx.textBaseline = 'top';
+          for (let cz = firstZ; cz <= lastZ; cz++) {
+            for (let cx = firstX; cx <= lastX; cx++) {
+              ctx.fillText(`${cx},${cz}`, offsetX + cx * tileScreen + 4, offsetY + cz * tileScreen + 4);
+            }
+          }
+        }
+        ctx.restore();
+      }
+    }
+
+    function updateHover(event) {
+      const rect = viewport.getBoundingClientRect();
+      const screenX = event.clientX - rect.left;
+      const screenY = event.clientY - rect.top;
+      const worldX = (screenX - offsetX) / scale;
+      const worldZ = (screenY - offsetY) / scale;
+      if (worldX < 0 || worldZ < 0 || worldX >= WORLD || worldZ >= WORLD) {
+        hud.textContent = 'hors du monde';
+        return;
+      }
+      const cx = Math.floor(worldX / TILE);
+      const cz = Math.floor(worldZ / TILE);
+      const tile = tileByKey.get(`${cx},${cz}`);
+      const biome = tile ? tile.biome.replace('minecraft:', '') : 'chargement…';
+      hud.textContent = `chunk ${cx}, ${cz} · ${biome}`;
+    }
+
+    function buildLegend(biomes) {
+      const legend = document.getElementById('legend');
+      legend.innerHTML = '';
+      const total = Math.max(1, biomes.reduce((sum, biome) => sum + (biome.count || 0), 0));
+      for (const biome of biomes) {
+        if (!biome.count) continue;
+        const row = document.createElement('div');
+        row.className = 'legend-item';
+        const swatch = document.createElement('span');
+        swatch.className = 'swatch';
+        swatch.style.background = `rgb(${biome.color.join(',')})`;
+        const name = document.createElement('span');
+        name.className = 'legend-name';
+        name.textContent = biome.name.replace('minecraft:', '');
+        const count = document.createElement('span');
+        count.className = 'legend-count';
+        count.textContent = `${((biome.count / total) * 100).toFixed(1)} %`;
+        row.append(swatch, name, count);
+        legend.append(row);
+      }
+    }
+
+    function buildGallery(meta) {
+      const gallery = document.getElementById('gallery');
+      gallery.innerHTML = '';
+      const firstByBiome = new Map();
+      for (const tile of meta.tiles) {
+        if (!firstByBiome.has(tile.biome)) firstByBiome.set(tile.biome, tile);
+      }
+      for (const [biome, tile] of firstByBiome) {
+        const figure = document.createElement('figure');
+        const image = document.createElement('img');
+        image.loading = 'lazy';
+        image.width = TILE;
+        image.height = TILE;
+        image.src = `tiles/z5_x${tile.x}_z${tile.z}.png`;
+        image.alt = `Tuile ${biome.replace('minecraft:', '')}`;
+        const caption = document.createElement('figcaption');
+        caption.textContent = `${biome.replace('minecraft:', '')} · ${tile.x},${tile.z}`;
+        figure.append(image, caption);
+        gallery.append(figure);
+      }
+    }
+
+    viewport.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0) return;
+      dragging = true;
+      lastX = event.clientX;
+      lastY = event.clientY;
+      viewport.classList.add('dragging');
+      viewport.setPointerCapture(event.pointerId);
+    });
+
+    window.addEventListener('pointermove', (event) => {
+      if (!dragging) return;
+      offsetX += event.clientX - lastX;
+      offsetY += event.clientY - lastY;
+      lastX = event.clientX;
+      lastY = event.clientY;
+      scheduleDraw();
+    });
+
+    window.addEventListener('pointerup', () => {
+      dragging = false;
+      viewport.classList.remove('dragging');
+    });
+
+    viewport.addEventListener('wheel', (event) => {
+      event.preventDefault();
+      const rect = viewport.getBoundingClientRect();
+      const screenX = event.clientX - rect.left;
+      const screenY = event.clientY - rect.top;
+      zoomAt(Math.exp(-event.deltaY * 0.0015), screenX, screenY);
+    }, { passive: false });
+
+    viewport.addEventListener('mousemove', updateHover);
+    viewport.addEventListener('mouseleave', () => {
+      hud.textContent = 'survolez la carte pour voir le chunk et son biome';
+    });
+
+    document.getElementById('zoom-in').addEventListener('click', () => {
+      zoomAt(1.3, viewport.clientWidth / 2, viewport.clientHeight / 2);
+    });
+    document.getElementById('zoom-out').addEventListener('click', () => {
+      zoomAt(1 / 1.3, viewport.clientWidth / 2, viewport.clientHeight / 2);
+    });
+    document.getElementById('reset').addEventListener('click', fit);
+    gridToggle.addEventListener('change', scheduleDraw);
+
+    fetch('world_meta.json')
+      .then((response) => response.json())
+      .then((meta) => {
+        for (const tile of meta.tiles) {
+          tileByKey.set(`${tile.x},${tile.z}`, tile);
+        }
+        buildLegend(meta.biomes);
+        buildGallery(meta);
+        scheduleDraw();
+      })
+      .catch(() => {
+        document.getElementById('legend').innerHTML = '<p>Métadonnées indisponibles.</p>';
+      });
+
+    new ResizeObserver(resizeCanvas).observe(viewport);
+    resizeCanvas();
+    fit();
+  </script>
+</body>
+</html>

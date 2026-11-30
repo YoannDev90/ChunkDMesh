@@ -161,6 +161,13 @@ water_deep,water_clarity,saturation,contrast,block_outline,height_smoothing,micr
 `block_outline` defaults to `0` (no grid); raise it to darken block edges.
 `height_smoothing` defaults to `0` (raw block heights); raise it for a smoother relief.
 
+For a larger synthetic demo (512×512 blocks, 21 biomes, 1024 PNG tiles and an
+interactive viewer), run:
+
+```sh
+cargo run --release --manifest-path tiler/Cargo.toml --example world_demo -- demo_output/world
+```
+
 ### Export
 
 Admin reads, mutations, and exports require an operator token. Set it before
