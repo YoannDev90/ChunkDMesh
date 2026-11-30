@@ -1,12 +1,26 @@
 use serde::Deserialize;
+use crate::satellite::SatelliteConfig;
 use crate::shading::ShadingConfig;
+
+/// Selects the visual style used by the renderer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RenderStyle {
+    /// Xaero-compatible flat shading (fidelity baseline).
+    #[default]
+    Xaero,
+    /// Shaded-relief satellite look.
+    Satellite,
+}
 
 /// Tiling configuration loaded from JSON.
 ///
-/// Controls Xaero-style shading, biome tint and water overlay.
+/// Controls the render style, shading, biome tint and water overlay.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct TilerConfig {
+    pub style: RenderStyle,
+    pub satellite: SatelliteConfig,
     pub shading: ShadingConfig,
     pub enable_shading: bool,
     pub enable_biome_tint: bool,
@@ -16,6 +30,8 @@ pub struct TilerConfig {
 impl Default for TilerConfig {
     fn default() -> Self {
         TilerConfig {
+            style: RenderStyle::Xaero,
+            satellite: SatelliteConfig::default(),
             shading: ShadingConfig::default(),
             enable_shading: true,
             enable_biome_tint: true,

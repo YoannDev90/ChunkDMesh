@@ -1,5 +1,7 @@
 use crate::colors::{BlockCategories, BlockInfo, BlockPalette, BiomePalette, BiomeTintBlocks, Rgb, TintType};
+use crate::config::RenderStyle;
 use crate::nbt_parser::ChunkRawData;
+use crate::satellite::{self, SatelliteConfig};
 use crate::shading::{depth_brightness, slope_brightness, ShadingConfig};
 use crate::terrain::{extract_terrain_and_water, TerrainData};
 use crate::waterflow::WaterflowData;
@@ -7,7 +9,10 @@ use serde::ser::{Serialize, SerializeSeq, Serializer};
 use std::collections::HashMap;
 
 /// Render configuration: shading, biome tint and water overlay.
+#[derive(Debug, Clone)]
 pub struct RenderConfig {
+    pub style: RenderStyle,
+    pub satellite: SatelliteConfig,
     pub enable_shading: bool,
     pub enable_biome_tint: bool,
     pub enable_waterflow: bool,
@@ -17,6 +22,8 @@ pub struct RenderConfig {
 impl Default for RenderConfig {
     fn default() -> Self {
         RenderConfig {
+            style: RenderStyle::Xaero,
+            satellite: SatelliteConfig::default(),
             enable_shading: true,
             enable_biome_tint: true,
             enable_waterflow: true,
@@ -28,6 +35,8 @@ impl Default for RenderConfig {
 impl From<&crate::config::TilerConfig> for RenderConfig {
     fn from(cfg: &crate::config::TilerConfig) -> Self {
         RenderConfig {
+            style: cfg.style,
+            satellite: cfg.satellite.clone(),
             enable_shading: cfg.enable_shading,
             enable_biome_tint: cfg.enable_biome_tint,
             enable_waterflow: cfg.enable_waterflow,
@@ -42,10 +51,98 @@ pub struct RenderOutput {
     pub terrain_json: String,
 }
 
-/// Immutable view over all chunks in a region, used for neighbour lookups.
+/// Region-wide heightmap used by satellite shading.
+///
+/// Sampling through a grid avoids a hash lookup and palette lookup for every
+/// neighbour. The smoothed copy removes single-block noise while keeping
+/// larger relief.
+struct HeightGrid {
+    min_x: i32,
+    min_z: i32,
+    width: usize,
+    height: usize,
+    smooth: Vec<Option<f32>>,
+}
+
+fn blur3x3(input: &[Option<f32>], width: usize, height: usize) -> Vec<Option<f32>> {
+    let kernel = [[1.0f32, 2.0, 1.0], [2.0, 4.0, 2.0], [1.0, 2.0, 1.0]];
+    let mut output = vec![None; input.len()];
+    for z in 0..height {
+        for x in 0..width {
+            if input[z * width + x].is_none() {
+                continue;
+            }
+            let mut sum = 0.0;
+            let mut weight = 0.0;
+            for (dz, row) in kernel.iter().enumerate() {
+                for (dx, w) in row.iter().enumerate() {
+                    let nx = x as isize + dx as isize - 1;
+                    let nz = z as isize + dz as isize - 1;
+                    if nx < 0 || nz < 0 || nx >= width as isize || nz >= height as isize {
+                        continue;
+                    }
+                    if let Some(value) = input[nz as usize * width + nx as usize] {
+                        sum += value * w;
+                        weight += w;
+                    }
+                }
+            }
+            if weight > 0.0 {
+                output[z * width + x] = Some(sum / weight);
+            }
+        }
+    }
+    output
+}
+
+impl HeightGrid {
+    fn build(
+        chunks: &[ChunkRawData],
+        prepared: &[(TerrainData, WaterflowData)],
+        palette: &BlockPalette,
+        smoothing: u8,
+    ) -> Self {
+        let min_cx = chunks.iter().map(|c| c.chunk_x).min().unwrap_or(0);
+        let max_cx = chunks.iter().map(|c| c.chunk_x).max().unwrap_or(0);
+        let min_cz = chunks.iter().map(|c| c.chunk_z).min().unwrap_or(0);
+        let max_cz = chunks.iter().map(|c| c.chunk_z).max().unwrap_or(0);
+        let width = ((max_cx - min_cx + 1) * 16) as usize;
+        let height = ((max_cz - min_cz + 1) * 16) as usize;
+        let mut raw = vec![None; width * height];
+
+        for (chunk, (terrain, _)) in chunks.iter().zip(prepared.iter()) {
+            let base_x = ((chunk.chunk_x - min_cx) * 16) as usize;
+            let base_z = ((chunk.chunk_z - min_cz) * 16) as usize;
+            for x in 0..16 {
+                for z in 0..16 {
+                    raw[(base_z + z) * width + base_x + x] =
+                        Some(effective_height(terrain, x, z, palette));
+                }
+            }
+        }
+
+        let mut smooth = raw;
+        for _ in 0..smoothing.min(4) {
+            smooth = blur3x3(&smooth, width, height);
+        }
+
+        HeightGrid { min_x: min_cx * 16, min_z: min_cz * 16, width, height, smooth }
+    }
+
+    fn smooth_at(&self, global_x: i32, global_z: i32) -> Option<f32> {
+        let x = global_x - self.min_x;
+        let z = global_z - self.min_z;
+        if x < 0 || z < 0 || x >= self.width as i32 || z >= self.height as i32 {
+            return None;
+        }
+        self.smooth[z as usize * self.width + x as usize]
+    }
+}
+
 struct RegionLookup<'a> {
     chunks: &'a [(TerrainData, WaterflowData)],
     index: &'a HashMap<(i32, i32), usize>,
+    heights: Option<&'a HeightGrid>,
 }
 
 impl<'a> RegionLookup<'a> {
@@ -73,6 +170,10 @@ impl<'a> RegionLookup<'a> {
         let x = (global_x & 15) as usize;
         let z = (global_z & 15) as usize;
         Some(effective_height(terrain, x, z, palette))
+    }
+
+    fn satellite_height_at(&self, global_x: i32, global_z: i32) -> Option<f32> {
+        self.heights.and_then(|grid| grid.smooth_at(global_x, global_z))
     }
 }
 
@@ -158,6 +259,51 @@ fn is_glowing(name: &str) -> bool {
     )
 }
 
+/// Shaded-relief brightness for a land column: hillshade × ambient occlusion
+/// × subtle per-block variation.
+fn satellite_brightness(
+    terrain: &TerrainData,
+    x: usize,
+    z: usize,
+    global_x: i32,
+    global_z: i32,
+    lookup: &RegionLookup,
+    config: &RenderConfig,
+    block_palette: &BlockPalette,
+) -> f32 {
+    let center = lookup
+        .satellite_height_at(global_x, global_z)
+        .unwrap_or_else(|| effective_height(terrain, x, z, block_palette));
+    let sample = |dx: i32, dz: i32| lookup.satellite_height_at(global_x + dx, global_z + dz);
+
+    let west = sample(-1, 0).unwrap_or(center);
+    let east = sample(1, 0).unwrap_or(center);
+    let north = sample(0, -1).unwrap_or(center);
+    let south = sample(0, 1).unwrap_or(center);
+    let hill = satellite::hillshade(
+        center,
+        Some(west),
+        Some(east),
+        Some(north),
+        Some(south),
+        config.satellite.hillshade_strength,
+    );
+
+    let neighbours = [
+        sample(-1, -1),
+        sample(0, -1),
+        sample(1, -1),
+        sample(-1, 0),
+        sample(1, 0),
+        sample(-1, 1),
+        sample(0, 1),
+        sample(1, 1),
+    ];
+    let ao = satellite::ambient_occlusion(center, &neighbours, config.satellite.ambient_occlusion);
+    let detail = satellite::micro_detail(global_x, global_z, config.satellite.micro_detail);
+    (hill * ao * detail).clamp(0.20, 1.80)
+}
+
 fn render_column(
     terrain: &TerrainData,
     x: usize,
@@ -191,37 +337,54 @@ fn render_column(
         }
     }
 
+    let is_water = config.enable_waterflow && terrain.water_depth[x][z] > 0;
     let mut brightness = (1.0f32, 1.0f32, 1.0f32);
     let glowing = is_glowing(name);
     if config.enable_shading && !is_air {
-        let slopes = config.shading.terrain_slopes;
-        // Xaero skips depth shading for glowing blocks such as lava.
-        let depth = if config.shading.terrain_depth && !glowing {
-            depth_brightness(terrain.heights[x][z], slopes)
-        } else {
-            1.0
-        };
-        let current = effective_height(terrain, x, z, block_palette);
-        // Xaero leaves the slope unknown (no directional light) when the
-        // northern neighbours are not available, e.g. at region borders.
-        let slope = match (
-            lookup.effective_height_at(global_x, global_z - 1, block_palette),
-            lookup.effective_height_at(global_x - 1, global_z - 1, block_palette),
-        ) {
-            (Some(north), Some(north_west)) => {
-                let vertical = (current - north).round() as i32;
-                let diagonal = (current - north_west).round() as i32;
-                slope_brightness(
-                    vertical,
-                    diagonal,
-                    slopes,
-                    config.shading.shadow(),
-                    glowing,
-                )
+        if config.style == RenderStyle::Satellite {
+            if !is_water {
+                let shade = satellite_brightness(
+                    terrain,
+                    x,
+                    z,
+                    global_x,
+                    global_z,
+                    lookup,
+                    config,
+                    block_palette,
+                );
+                brightness = (shade, shade, shade);
             }
-            _ => (1.0, 1.0, 1.0),
-        };
-        brightness = (slope.0 * depth, slope.1 * depth, slope.2 * depth);
+        } else {
+            let slopes = config.shading.terrain_slopes;
+            // Xaero skips depth shading for glowing blocks such as lava.
+            let depth = if config.shading.terrain_depth && !glowing {
+                depth_brightness(terrain.heights[x][z], slopes)
+            } else {
+                1.0
+            };
+            let current = effective_height(terrain, x, z, block_palette);
+            // Xaero leaves the slope unknown (no directional light) when the
+            // northern neighbours are not available, e.g. at region borders.
+            let slope = match (
+                lookup.effective_height_at(global_x, global_z - 1, block_palette),
+                lookup.effective_height_at(global_x - 1, global_z - 1, block_palette),
+            ) {
+                (Some(north), Some(north_west)) => {
+                    let vertical = (current - north).round() as i32;
+                    let diagonal = (current - north_west).round() as i32;
+                    slope_brightness(
+                        vertical,
+                        diagonal,
+                        slopes,
+                        config.shading.shadow(),
+                        glowing,
+                    )
+                }
+                _ => (1.0, 1.0, 1.0),
+            };
+            brightness = (slope.0 * depth, slope.1 * depth, slope.2 * depth);
+        }
     }
 
     let mut result = Rgb::new(
@@ -230,50 +393,71 @@ fn render_column(
         (color.b as f32 * brightness.2).clamp(0.0, 255.0) as u8,
     );
 
-    // Overlay pass: Xaero blends water/lava on top of the base colour using
-    // the sprite alpha for the first overlay and `base * (1 - alpha)`.
-    if config.enable_waterflow && terrain.water_depth[x][z] > 0 {
+    if is_water {
         let overlay_name = if terrain.overlay_block[x][z].is_empty() {
             "minecraft:water"
         } else {
             terrain.overlay_block[x][z].as_str()
         };
         let overlay = block_palette.get_block_info(overlay_name);
-        let overlay_color = if config.enable_biome_tint {
-            let tint = tint_for_block(&overlay, overlay_name, biome_tint_blocks);
-            if tint != TintType::None {
-                let biome_color = blended_tint(
-                    lookup,
-                    global_x,
-                    global_z,
-                    tint,
-                    biome_palette,
-                    config.shading.biome_blending,
-                );
-                overlay.color.tinted(biome_color)
+
+        if config.style == RenderStyle::Satellite {
+            if overlay_name.contains("lava") {
+                result = overlay.color.scale(1.15);
             } else {
-                overlay.color
+                let depth = (terrain.water_top[x][z] - terrain.heights[x][z]).max(0.0);
+                let depth = if config.satellite.water_depth { depth } else { 0.0 };
+                result = satellite::water_color(
+                    depth,
+                    config.satellite.water_shallow,
+                    config.satellite.water_deep,
+                    config.satellite.water_clarity,
+                    result,
+                );
             }
         } else {
-            overlay.color
-        };
+            // Overlay pass: Xaero blends water/lava on top of the base colour
+            // using the sprite alpha for the first overlay.
+            let overlay_color = if config.enable_biome_tint {
+                let tint = tint_for_block(&overlay, overlay_name, biome_tint_blocks);
+                if tint != TintType::None {
+                    let biome_color = blended_tint(
+                        lookup,
+                        global_x,
+                        global_z,
+                        tint,
+                        biome_palette,
+                        config.shading.biome_blending,
+                    );
+                    overlay.color.tinted(biome_color)
+                } else {
+                    overlay.color
+                }
+            } else {
+                overlay.color
+            };
 
-        let alpha = if overlay.alpha > 0 { overlay.alpha } else { 191 } as f32 / 255.0;
-        // Xaero's first overlay is lit by the full surface light, so its
-        // intensity is just the sprite alpha. Depth only dims later overlays.
-        let intensity = alpha;
-        let base_factor = 1.0 - alpha;
-        // The seabed is lit by the light that survives the water column.
-        // Combined block light under water is normally 0, giving 9/24.
-        let base_light = 9.0 / 24.0;
-        result = Rgb::new(
-            (result.r as f32 * base_factor * base_light + overlay_color.r as f32 * intensity)
-                .clamp(0.0, 255.0) as u8,
-            (result.g as f32 * base_factor * base_light + overlay_color.g as f32 * intensity)
-                .clamp(0.0, 255.0) as u8,
-            (result.b as f32 * base_factor * base_light + overlay_color.b as f32 * intensity)
-                .clamp(0.0, 255.0) as u8,
-        );
+            let alpha = if overlay.alpha > 0 { overlay.alpha } else { 191 } as f32 / 255.0;
+            // Xaero's first overlay is lit by the full surface light, so its
+            // intensity is just the sprite alpha. Depth only dims later overlays.
+            let intensity = alpha;
+            let base_factor = 1.0 - alpha;
+            // The seabed is lit by the light that survives the water column.
+            // Combined block light under water is normally 0, giving 9/24.
+            let base_light = 9.0 / 24.0;
+            result = Rgb::new(
+                (result.r as f32 * base_factor * base_light + overlay_color.r as f32 * intensity)
+                    .clamp(0.0, 255.0) as u8,
+                (result.g as f32 * base_factor * base_light + overlay_color.g as f32 * intensity)
+                    .clamp(0.0, 255.0) as u8,
+                (result.b as f32 * base_factor * base_light + overlay_color.b as f32 * intensity)
+                    .clamp(0.0, 255.0) as u8,
+            );
+        }
+    }
+
+    if config.style == RenderStyle::Satellite {
+        result = satellite::grade(result, config.satellite.saturation, config.satellite.contrast);
     }
 
     result
@@ -302,23 +486,31 @@ pub fn render_chunk(
 }
 
 /// Scale 16×16 color grid to 256×256 PNG image bytes.
-fn render_to_png(colors: &[[Rgb; 16]; 16]) -> Vec<u8> {
+///
+/// `outline` darkens the top and left pixel of every block so the block grid
+/// stays visible, like the Xaero style.
+fn render_to_png(colors: &[[Rgb; 16]; 16], outline: Option<f32>) -> Vec<u8> {
     use image::codecs::png::{CompressionType, FilterType, PngEncoder};
     use image::ImageEncoder;
 
     let scale: u32 = 16;
     let size = 16 * scale;
+    let outline = outline.unwrap_or(0.0).clamp(0.0, 0.9);
     let mut raw = Vec::with_capacity((size * size * 3) as usize);
 
-    for (z, _) in colors[0].iter().enumerate() {
-        let mut row = Vec::with_capacity((size * 3) as usize);
-        for color in colors.iter().map(|column| column[z]) {
-            for _ in 0..scale {
-                row.extend_from_slice(&[color.r, color.g, color.b]);
+    for z in 0..16 {
+        for py in 0..scale {
+            for x in 0..16 {
+                let color = colors[x][z];
+                for px in 0..scale {
+                    let pixel = if outline > 0.0 && (px == 0 || py == 0) {
+                        color.scale(1.0 - outline)
+                    } else {
+                        color
+                    };
+                    raw.extend_from_slice(&[pixel.r, pixel.g, pixel.b]);
+                }
             }
-        }
-        for _ in 0..scale {
-            raw.extend_from_slice(&row);
         }
     }
 
@@ -442,10 +634,15 @@ pub fn render_region_chunks(
         .par_iter()
         .map(|chunk| extract_terrain_and_water(chunk, categories))
         .collect();
+    let height_grid = (config.style == RenderStyle::Satellite)
+        .then(|| HeightGrid::build(chunks, &prepared, block_palette, config.satellite.height_smoothing));
     let lookup = RegionLookup {
         chunks: &prepared,
         index: &chunk_map,
+        heights: height_grid.as_ref(),
     };
+    let outline = (config.style == RenderStyle::Satellite)
+        .then_some(config.satellite.block_outline);
 
     chunks
         .par_iter()
@@ -473,7 +670,7 @@ pub fn render_region_chunks(
             }
 
             let output = RenderOutput {
-                png_data: render_to_png(&colors),
+                png_data: render_to_png(&colors, outline),
                 terrain_json: build_terrain_json(terrain, waterflow),
             };
             (chunk.chunk_x, chunk.chunk_z, output)
@@ -559,7 +756,7 @@ mod tests {
         colors[0][0] = Rgb::new(255, 0, 0);
         colors[15][15] = Rgb::new(0, 255, 0);
 
-        let png = render_to_png(&colors);
+        let png = render_to_png(&colors, None);
         let image = image::load_from_memory(&png).expect("valid PNG").to_rgb8();
 
         assert_eq!(image.dimensions(), (256, 256));
@@ -568,6 +765,18 @@ mod tests {
         assert_eq!(image.get_pixel(16, 0), &image::Rgb([0, 0, 0]));
         assert_eq!(image.get_pixel(240, 240), &image::Rgb([0, 255, 0]));
         assert_eq!(image.get_pixel(255, 255), &image::Rgb([0, 255, 0]));
+    }
+
+    #[test]
+    fn satellite_outline_darkens_block_edges() {
+        let mut colors = [[Rgb::new(10, 20, 30); 16]; 16];
+        colors[1][1] = Rgb::new(200, 100, 50);
+
+        let png = render_to_png(&colors, Some(0.5));
+        let image = image::load_from_memory(&png).expect("valid PNG").to_rgb8();
+
+        assert_eq!(image.get_pixel(16, 16), &image::Rgb([100, 50, 25]));
+        assert_eq!(image.get_pixel(17, 17), &image::Rgb([200, 100, 50]));
     }
 
     #[test]
@@ -611,6 +820,85 @@ mod tests {
         // The north neighbour makes this a flat surface, so Xaero's flat light
         // (1.1714) applies instead of the unknown-slope brightness (1.0).
         assert_eq!(image.get_pixel(128, 128), &image::Rgb([99, 130, 60]));
+    }
+
+    fn satellite_config() -> RenderConfig {
+        RenderConfig {
+            style: RenderStyle::Satellite,
+            ..RenderConfig::default()
+        }
+    }
+
+    fn water_chunk(depth: i32) -> ChunkRawData {
+        let mut chunk = flat_chunk("minecraft:sand", "minecraft:ocean");
+        for block in &mut chunk.blocks {
+            block.y = 50;
+        }
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in 51..=50 + depth {
+                    chunk.blocks.push(BlockEntry {
+                        local_x: x,
+                        local_z: z,
+                        y: y as i16,
+                        block_name: "minecraft:water".to_string(),
+                    });
+                }
+            }
+        }
+        chunk
+    }
+
+    #[test]
+    fn satellite_water_is_darker_when_deeper() {
+        let render = |depth| {
+            let output = render_chunk(
+                &water_chunk(depth),
+                &satellite_config(),
+                &palette(),
+                &biome_palette(),
+                &BiomeTintBlocks::empty(),
+                &categories(),
+            );
+            image::load_from_memory(&output.png_data)
+                .expect("valid PNG")
+                .to_rgb8()
+                .get_pixel(128, 128)
+                .0
+        };
+        let shallow = render(2);
+        let deep = render(14);
+        assert!(shallow[1] > deep[1], "deep water must be darker: {shallow:?} vs {deep:?}");
+        assert!(shallow[2] > deep[2], "deep water must be darker: {shallow:?} vs {deep:?}");
+    }
+
+    #[test]
+    fn satellite_flat_land_stays_close_to_its_tint() {
+        let chunk = flat_chunk("minecraft:grass_block", "minecraft:plains");
+        let output = render_chunk(
+            &chunk,
+            &satellite_config(),
+            &palette(),
+            &biome_palette(),
+            &BiomeTintBlocks::empty(),
+            &categories(),
+        );
+        let image = image::load_from_memory(&output.png_data).expect("valid PNG").to_rgb8();
+        let pixel = image.get_pixel(128, 128).0;
+        assert!(pixel[1] > pixel[0] && pixel[1] > pixel[2], "grass must stay green: {pixel:?}");
+    }
+
+    #[test]
+    fn config_parses_satellite_style() {
+        let cfg: crate::config::TilerConfig = serde_json::from_str(
+            r#"{"style":"satellite","satellite":{"hillshade_strength":0.9,"micro_detail":0.0}}"#,
+        )
+        .expect("valid config");
+        assert_eq!(cfg.style, RenderStyle::Satellite);
+        assert!((cfg.satellite.hillshade_strength - 0.9).abs() < 1e-6);
+        assert!(cfg.satellite.water_depth);
+        assert_eq!(cfg.satellite.block_outline, 0.0);
+        assert_eq!(cfg.satellite.height_smoothing, 1);
     }
 
     #[test]

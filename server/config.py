@@ -114,6 +114,11 @@ class Config:
         self.chunky_version: str = self._clean_str(self.config.get("chunky_version")) or ""
         self.world_name: str = self._clean_str(self.config.get("world_name")) or ""
         self.dimension: str = (self._clean_str(self.config.get("dimension")) or "overworld").lower()
+        self.map_style: str = (self._clean_str(self.config.get("map_style")) or "satellite").lower()
+        if self.map_style not in ("xaero", "satellite"):
+            self.map_style = "satellite"
+        satellite = self.config.get("map_satellite")
+        self.map_satellite: dict = satellite if isinstance(satellite, dict) else {}
 
         center = self.config.get("center")
         if isinstance(center, (list, tuple)) and len(center) >= 2:
@@ -303,6 +308,8 @@ class Config:
             "chunky_version": self.chunky_version,
             "world_name": self.world_name,
             "dimension": self.dimension,
+            "map_style": self.map_style,
+            "map_satellite": self.map_satellite,
             "center": self.center,
             "seed": self.seed,
             "radius": self.radius,

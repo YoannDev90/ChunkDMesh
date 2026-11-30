@@ -5,6 +5,20 @@
   chunky_version: NaN, // Version of Chunky to use for rendering
   world_name: "MyWorld", // Name of the world to render
   dimension: "overworld", // Could be "overworld", "nether", "end", or a custom dimension name
+  map_style: "satellite", // Map look: "satellite" (shaded relief) or "xaero" (flat)
+  map_satellite: { // Tuning for the satellite look
+    hillshade_strength: 0.60, // 0 = flat, 1 = strong relief
+    ambient_occlusion: 0.30, // Valley/cliff darkening
+    water_depth: true, // Colour water by depth
+    water_shallow: [70, 170, 210],
+    water_deep: [8, 32, 78],
+    water_clarity: 0.35, // Seabed visible through shallow water
+    saturation: 1.08,
+    contrast: 1.03,
+    block_outline: 0.0, // 1px block grid; 0 disables it
+    height_smoothing: 1, // 0 = raw block heights, 2 = smoother relief
+    micro_detail: 0.012, // Per-block texture variation
+  },
   center: [NaN, NaN], // Default to spawn (not 0,0)
   seed: NaN, // Default to random seed
   radius: 1024, // Render radius in chunks (16 blocks each)

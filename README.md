@@ -35,6 +35,7 @@ Edit [`server/config/world_config.json5`](/server/config/world_config.json5):
   chunky_version: "2.7.4",
   world_name: "MyWorld",
   dimension: "overworld",     // "overworld", "nether", "end"
+  map_style: "satellite",     // "satellite" (shaded relief) or "xaero" (flat)
   center: [NaN, NaN],         // [x, z] — defaults to spawn
   seed: NaN,                  // defaults to random
   radius: 1024,               // render radius in chunks (16 blocks each)
@@ -151,9 +152,14 @@ cargo build --release --manifest-path tiler/Cargo.toml
 ```
 
 The optional `--config` JSON controls `enable_shading`, `enable_biome_tint`,
-`enable_waterflow`, and `shading.{terrain_depth,terrain_slopes,biome_blending,dimension}`.
+`enable_waterflow`, `style`, and `shading.{terrain_depth,terrain_slopes,biome_blending,dimension}`.
 `terrain_slopes` is `0` (none), `1` (height only), `2` (Xaero default) or `3`
-(smooth); `dimension` is `overworld`, `nether` or `end`.
+(smooth); `dimension` is `overworld`, `nether` or `end`. `--style xaero|satellite`
+overrides the style from the command line. The satellite style accepts
+`satellite.{hillshade_strength,ambient_occlusion,water_depth,water_shallow,
+water_deep,water_clarity,saturation,contrast,block_outline,height_smoothing,micro_detail}`.
+`block_outline` defaults to `0` (no grid); raise it to darken block edges.
+`height_smoothing` defaults to `1` (one 3×3 pass); `0` keeps raw block heights.
 
 ### Export
 

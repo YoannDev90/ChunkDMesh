@@ -80,6 +80,28 @@ def test_chunk_format_is_lowercased(tmp_path):
     assert Config(str(_write_config(tmp_path, chunk_format="ZLIB"))).chunk_format == "zlib"
 
 
+def test_map_style_defaults_to_satellite(tmp_path):
+    config = Config(str(_write_config(tmp_path)))
+
+    assert config.map_style == "satellite"
+    assert config.map_satellite == {}
+
+
+def test_map_style_and_tuning_are_loaded(tmp_path):
+    config = Config(
+        str(
+            _write_config(
+                tmp_path,
+                map_style="XAERO",
+                map_satellite={"hillshade_strength": 0.9},
+            )
+        )
+    )
+
+    assert config.map_style == "xaero"
+    assert config.map_satellite == {"hillshade_strength": 0.9}
+
+
 def test_zero_seed_is_preserved(tmp_path):
     config = Config(str(_write_config(tmp_path, seed=0)))
     assert config.seed == 0.0

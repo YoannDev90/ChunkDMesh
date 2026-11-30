@@ -1,5 +1,5 @@
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from _paths import bundle_root
@@ -19,6 +19,9 @@ class MapConfig:
     enable_shading: bool = True
     enable_biome_tint: bool = True
     enable_waterflow: bool = True
+
+    render_style: str = "satellite"
+    satellite: dict = field(default_factory=dict)
 
     terrain_depth: bool = True
     terrain_slopes: int = 2

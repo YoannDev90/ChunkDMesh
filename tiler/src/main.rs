@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use minecraft_map_generator::colors::{BiomePalette, BiomeTintBlocks, BlockCategories, BlockPalette};
-use minecraft_map_generator::config::TilerConfig;
+use minecraft_map_generator::config::{RenderStyle, TilerConfig};
 use minecraft_map_generator::nbt_parser::{read_chunk, read_region_file};
 use minecraft_map_generator::renderer::{render_chunk, render_region_chunks, RenderConfig};
 
@@ -17,6 +17,7 @@ fn print_usage() {
     eprintln!("  --biome-colors <path>  Biome color palette JSON");
     eprintln!("  --biome-tints <path>   Biome tint block list JSON");
     eprintln!("  --block-categories     Block categories JSON (water/air/plant lists)");
+    eprintln!("  --style <name>         Render style: xaero (default) or satellite");
     eprintln!("  --output-dir <dir>     Output directory (default: cwd)");
 }
 
@@ -32,6 +33,7 @@ struct Args {
     biome_colors_path: Option<PathBuf>,
     biome_tints_path: Option<PathBuf>,
     block_categories_path: Option<PathBuf>,
+    style: Option<RenderStyle>,
 }
 
 /// Parse CLI arguments into `Args` struct.
@@ -45,6 +47,7 @@ fn parse_args() -> Result<Args, String> {
     let mut biome_colors_path: Option<PathBuf> = None;
     let mut biome_tints_path: Option<PathBuf> = None;
     let mut block_categories_path: Option<PathBuf> = None;
+    let mut style: Option<RenderStyle> = None;
     let mut output_dir = PathBuf::from(".");
     let mut positional = Vec::new();
     let mut render_all = false;
@@ -77,6 +80,15 @@ fn parse_args() -> Result<Args, String> {
                 if i < raw.len() { block_categories_path = Some(PathBuf::from(&raw[i])); }
                 else { return Err("--block-categories requires a path".into()); }
             }
+            "--style" => {
+                i += 1;
+                if i >= raw.len() { return Err("--style requires a value".into()); }
+                style = Some(match raw[i].as_str() {
+                    "xaero" => RenderStyle::Xaero,
+                    "satellite" => RenderStyle::Satellite,
+                    other => return Err(format!("unknown style '{other}' (expected xaero or satellite)")),
+                });
+            }
             "--output-dir" => {
                 i += 1;
                 if i < raw.len() { output_dir = PathBuf::from(&raw[i]); }
@@ -103,7 +115,7 @@ fn parse_args() -> Result<Args, String> {
 
     std::fs::create_dir_all(&output_dir).map_err(|e| format!("cannot create output dir: {e}"))?;
 
-    Ok(Args { region_file, chunk_x, chunk_z, _render_all: render_all, output_dir, config_path, palette_path, biome_colors_path, biome_tints_path, block_categories_path })
+    Ok(Args { region_file, chunk_x, chunk_z, _render_all: render_all, output_dir, config_path, palette_path, biome_colors_path, biome_tints_path, block_categories_path, style })
 }
 
 /// Entry point: parse args, load palettes/config, render chunk(s) to PNG+JSON.
@@ -165,7 +177,7 @@ fn main() {
         std::process::exit(1);
     }
 
-    let config = match &args.config_path {
+    let mut config = match &args.config_path {
         Some(p) => match TilerConfig::from_file(&p.to_string_lossy().as_ref()) {
             Ok(cfg) => {
                 eprintln!("Config loaded from {}", p.display());
@@ -182,6 +194,9 @@ fn main() {
         }
         None => RenderConfig::default(),
     };
+    if let Some(style) = args.style {
+        config.style = style;
+    }
 
     if let (Some(cx), Some(cz)) = (args.chunk_x, args.chunk_z) {
         let start = Instant::now();

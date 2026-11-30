@@ -63,9 +63,13 @@ def _init_map_generator():
         try:
             from config import Config
 
-            dimension = Config().dimension
-            if dimension in ("overworld", "nether", "end"):
-                map_cfg.dimension = dimension
+            config = Config()
+            if config.dimension in ("overworld", "nether", "end"):
+                map_cfg.dimension = config.dimension
+            if config.map_style in ("xaero", "satellite"):
+                map_cfg.render_style = config.map_style
+            if isinstance(config.map_satellite, dict):
+                map_cfg.satellite = config.map_satellite
         except Exception:
             pass
 
@@ -77,6 +81,8 @@ def _init_map_generator():
             "enable_shading": map_cfg.enable_shading,
             "enable_biome_tint": map_cfg.enable_biome_tint,
             "enable_waterflow": map_cfg.enable_waterflow,
+            "style": map_cfg.render_style,
+            "satellite": map_cfg.satellite,
             "shading": {
                 "terrain_depth": map_cfg.terrain_depth,
                 "terrain_slopes": map_cfg.terrain_slopes,
