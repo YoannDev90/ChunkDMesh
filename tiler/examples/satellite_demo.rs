@@ -177,25 +177,25 @@ fn main() {
     satellite_config.satellite.hillshade_strength = 0.65;
     satellite_config.satellite.ambient_occlusion = 0.35;
     satellite_config.satellite.block_outline = 0.0;
-    satellite_config.satellite.height_smoothing = 1;
+    satellite_config.satellite.height_smoothing = 0;
     satellite_config.satellite.micro_detail = 0.01;
     let start = std::time::Instant::now();
     let satellite = render(&satellite_config);
     eprintln!("Satellite render: {:?}", start.elapsed());
 
-    let mut blocky_config = satellite_config.clone();
-    blocky_config.satellite.height_smoothing = 0;
+    let mut smooth_config = satellite_config.clone();
+    smooth_config.satellite.height_smoothing = 1;
     let start = std::time::Instant::now();
-    let blocky = render(&blocky_config);
-    eprintln!("Satellite (raw heights) render: {:?}", start.elapsed());
+    let smooth = render(&smooth_config);
+    eprintln!("Satellite (smooth) render: {:?}", start.elapsed());
 
     xaero.save(out.join("demo_xaero.png")).expect("save xaero");
     satellite
         .save(out.join("demo_satellite.png"))
         .expect("save satellite");
-    blocky
-        .save(out.join("demo_satellite_blocky.png"))
-        .expect("save blocky satellite");
+    smooth
+        .save(out.join("demo_satellite_smooth.png"))
+        .expect("save smooth satellite");
 
     let mut compare = RgbImage::new(xaero.width() * 2 + 8, xaero.height());
     image::imageops::replace(&mut compare, &xaero, 0, 0);
@@ -205,7 +205,7 @@ fn main() {
         .expect("save compare");
 
     println!(
-        "Wrote {}/demo_xaero.png, demo_satellite.png, demo_satellite_blocky.png, demo_compare.png",
+        "Wrote {}/demo_xaero.png, demo_satellite.png, demo_satellite_smooth.png, demo_compare.png",
         out.display()
     );
 }

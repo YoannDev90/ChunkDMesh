@@ -49,7 +49,7 @@ impl Default for SatelliteConfig {
             saturation: 1.08,
             contrast: 1.03,
             block_outline: 0.0,
-            height_smoothing: 1,
+            height_smoothing: 0,
             micro_detail: 0.012,
         }
     }

@@ -159,7 +159,7 @@ overrides the style from the command line. The satellite style accepts
 `satellite.{hillshade_strength,ambient_occlusion,water_depth,water_shallow,
 water_deep,water_clarity,saturation,contrast,block_outline,height_smoothing,micro_detail}`.
 `block_outline` defaults to `0` (no grid); raise it to darken block edges.
-`height_smoothing` defaults to `1` (one 3×3 pass); `0` keeps raw block heights.
+`height_smoothing` defaults to `0` (raw block heights); raise it for a smoother relief.
 
 ### Export
 

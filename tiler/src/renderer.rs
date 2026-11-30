@@ -898,7 +898,7 @@ mod tests {
         assert!((cfg.satellite.hillshade_strength - 0.9).abs() < 1e-6);
         assert!(cfg.satellite.water_depth);
         assert_eq!(cfg.satellite.block_outline, 0.0);
-        assert_eq!(cfg.satellite.height_smoothing, 1);
+        assert_eq!(cfg.satellite.height_smoothing, 0);
     }
 
     #[test]

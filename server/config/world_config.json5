@@ -16,7 +16,7 @@
     saturation: 1.08,
     contrast: 1.03,
     block_outline: 0.0, // 1px block grid; 0 disables it
-    height_smoothing: 1, // 0 = raw block heights, 2 = smoother relief
+    height_smoothing: 0, // 0 = raw block heights (default), 1+ = smoother
     micro_detail: 0.012, // Per-block texture variation
   },
   center: [NaN, NaN], // Default to spawn (not 0,0)
